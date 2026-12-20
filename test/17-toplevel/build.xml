@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<project name="toplevel-test" default="all">
+    <!-- project-level tasks run while the buildfile is read, in order -->
+    <delete dir="build"/>
+    <mkdir dir="build"/>
+    <xmlproperty file="versions.xml" prefix="pom" keeproot="false"/>
+    <property name="lib.version" value="${pom.properties.lib.version}"/>
+    <xmlproperty file="versions.xml" prefix="rooted"/>
+    <condition property="absent">
+        <available file="no-such-file"/>
+    </condition>
+    <condition property="present" value="found">
+        <available file="versions.xml"/>
+    </condition>
+    <property environment="env"/>
+    <condition property="has.home">
+        <available file="${env.HOME}" type="dir"/>
+    </condition>
+    <echo file="build/env.txt">${has.home}</echo>
+    <echo file="build/early.txt">early ${lib.version}</echo>
+
+    <target name="all">
+        <echo file="build/log.txt">${lib.version} ${present} ${rooted.project.properties.lib.version} ${absent} ${pom.properties.other.lib.version} ${pom.properties.last}</echo>
+    </target>
+</project>

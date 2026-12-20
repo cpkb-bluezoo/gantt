@@ -4,16 +4,17 @@
 # gantt_zip - Create ZIP archive
 #
 # Environment variables:
-#   destfile   - Output ZIP file path
-#   basedir    - Base directory for files
-#   filelist   - Newline-separated list of files to include
-#   update     - If true, update existing archive
-#   compress   - If true/false, control compression (default: true)
-#   includes   - Pattern of files to include
-#   excludes   - Pattern of files to exclude
+#   destfile     - Output ZIP file path
+#   filelist     - Newline-separated list of files to include
+#   relativelist - The same files, each relative to its fileset directory
+#   update       - If true, add to an existing archive
+#   compress     - If true/false, control compression (default: true)
+#   duplicate    - "add" (default): the later of two files of a name is kept
+#
+# gantt selects the files: basedir, includes and excludes reach this script
+# as the two lists.
 
 destfile="${destfile:-}"
-basedir="${basedir:-.}"
 update="${update:-false}"
 compress="${compress:-true}"
 
@@ -21,27 +22,55 @@ if [ -z "$destfile" ]; then
     echo "zip: 'destfile' attribute required" >&2
     exit 1
 fi
-
-# Create parent directory if needed
-destdir=$(dirname "$destfile")
-[ -n "$destdir" ] && [ "$destdir" != "." ] && mkdir -p "$destdir"
-
-# Build zip options
-zip_opts="-r"
-if [ "$update" = "true" ]; then
-    zip_opts="-ru"
+if [ "${duplicate:-add}" != "add" ]; then
+    echo "zip: duplicate=\"$duplicate\" is not supported" >&2
+    exit 1
 fi
+# zip is run from each fileset directory in turn
+case "$destfile" in
+    /*) ;;
+    *) destfile="$PWD/$destfile" ;;
+esac
+
+mkdir -p "$(dirname "$destfile")" || exit 1
+[ "$update" = "true" ] || rm -f "$destfile"
+
+zip_opts="-q"
 if [ "$compress" = "false" ]; then
-    zip_opts="${zip_opts}0"
-fi
-zip_opts="${zip_opts}q"  # Quiet mode
-
-# If filelist provided, create zip from list
-if [ -n "$filelist" ]; then
-    echo "$filelist" | zip "$zip_opts" "$destfile" -@
-elif [ -d "$basedir" ]; then
-    (cd "$basedir" && zip $zip_opts "$destfile" .)
+    zip_opts="-q0"
 fi
 
-exit 0
+[ -n "$filelist" ] || exit 0
 
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+printf '%s\n' "$filelist" > "$tmp/files"
+printf '%s\n' "$relativelist" > "$tmp/relative"
+: > "$tmp/names"
+
+# Add the names collected so far, which are relative to $root
+add_names() {
+    [ -s "$tmp/names" ] || return 0
+    # Each directory above a file has an entry too
+    awk -F/ '{ path = ""
+               for (i = 1; i < NF; i++) {
+                   path = path $i "/"
+                   if (!seen[path]++) print path
+               }
+               print }' "$tmp/names" > "$tmp/entries"
+    (cd "$root" && zip $zip_opts "$destfile" -@ < "$tmp/entries") || exit 1
+    : > "$tmp/names"
+}
+
+tab=$(printf '\t')
+paste "$tmp/files" "$tmp/relative" > "$tmp/pairs"
+root=
+while IFS="$tab" read -r path relative; do
+    next=${path%"/$relative"}
+    if [ "$next" != "$root" ]; then
+        add_names
+        root=$next
+    fi
+    printf '%s\n' "$relative" >> "$tmp/names"
+done < "$tmp/pairs"
+add_names

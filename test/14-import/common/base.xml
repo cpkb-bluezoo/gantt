@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<project name="base">
+    <!-- relative to this file, not to basedir -->
+    <import file="nested/leaf.xml"/>
+    <property name="who" value="base"/>
+    <property name="who.base" value="base"/>
+    <property name="from.base" value="yes"/>
+    <path id="base.files">
+        <pathelement location="common/base.xml"/>
+    </path>
+
+    <target name="prepare">
+        <fail message="base prepare must be overridden"/>
+    </target>
+
+    <target name="compile" depends="prepare">
+        <echo file="build/log.txt" append="true">base-compile;</echo>
+    </target>
+</project>

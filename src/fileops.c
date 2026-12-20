@@ -68,6 +68,35 @@ static int env_is_true(const char *name)
     return val && strcmp(val, "true") == 0;
 }
 
+#if defined(TASK_COPY) || defined(TASK_MOVE)
+/*
+ * Where a file of a fileset goes beneath todir: its path relative to the
+ * fileset, or just its name when flattening. *relatives walks the newline
+ * separated relativelist in step with the file list.
+ */
+static void destination_path(char *dest, const char *todir, const char *src,
+                             const char **relatives, int flatten_names)
+{
+    const char *name = strrchr(src, '/');
+    name = name ? name + 1 : src;
+    int length = (int)strlen(name);
+    
+    if (*relatives && **relatives) {
+        int relative_length = (int)strcspn(*relatives, "\n");
+        if (!flatten_names) {
+            name = *relatives;
+            length = relative_length;
+        }
+        *relatives += relative_length;
+        if (**relatives == '\n') {
+            (*relatives)++;
+        }
+    }
+    
+    snprintf(dest, PATH_MAX, "%s/%.*s", todir, length, name);
+}
+#endif
+
 /* Create directory and all parents */
 __attribute__((unused))
 static int mkdirp(const char *path, mode_t mode)
@@ -373,7 +402,6 @@ static int move_main(void)
     const char *tofile = getenv("tofile");
     const char *todir = getenv("todir");
     const char *filelist = getenv("filelist");
-    const char *basedir = getenv("basedir");
     int errors = 0;
     
     overwrite = !env_is_true("overwrite") || strcmp(getenv_default("overwrite", "true"), "true") == 0;
@@ -405,7 +433,7 @@ static int move_main(void)
         const char *p = filelist;
         const char *line_start = filelist;
         char src_path[PATH_MAX], dest_path[PATH_MAX];
-        size_t basedir_len = basedir ? strlen(basedir) : 0;
+        const char *relatives = getenv("relativelist");
         
         while (*p) {
             if (*p == '\n' || *(p + 1) == '\0') {
@@ -415,17 +443,7 @@ static int move_main(void)
                     src_path[line_len] = '\0';
                     
                     if (src_path[0]) {
-                        const char *rel_path = src_path;
-                        if (flatten) {
-                            rel_path = strrchr(src_path, '/');
-                            rel_path = rel_path ? rel_path + 1 : src_path;
-                        } else if (basedir && basedir_len > 0 &&
-                                   strncmp(src_path, basedir, basedir_len) == 0 &&
-                                   src_path[basedir_len] == '/') {
-                            rel_path = src_path + basedir_len + 1;
-                        }
-                        
-                        snprintf(dest_path, PATH_MAX, "%s/%s", todir, rel_path);
+                        destination_path(dest_path, todir, src_path, &relatives, flatten);
                         if (do_move_file(src_path, dest_path) != 0)
                             errors++;
                     }
@@ -567,20 +585,112 @@ static int touch_main(void)
 
 #ifdef TASK_CHMOD
 
-static mode_t parse_mode(const char *mode_str)
+/*
+ * Work out the permissions which spec, an octal or symbolic mode as taken by
+ * chmod(1), gives a file which now has mode old. Returns 0, or -1 if spec is
+ * not a mode.
+ */
+static int apply_mode(const char *spec, mode_t old, int is_dir, mode_t mask,
+                      mode_t *result)
 {
-    /* Try numeric mode first */
-    if (mode_str[0] >= '0' && mode_str[0] <= '7') {
-        return (mode_t)strtol(mode_str, NULL, 8);
+    mode_t mode = old & 07777;
+    const char *p = spec;
+    
+    if (*p >= '0' && *p <= '7') {
+        char *end;
+        long value = strtol(p, &end, 8);
+        if (*end || value > 07777) {
+            return -1;
+        }
+        *result = (mode_t)value;
+        return 0;
     }
-    /* TODO: Handle symbolic modes like u+x, a+r, etc. */
-    /* For now, just return 0 and let chmod handle it */
+    
+    do {
+        mode_t who = 0;
+        for (;; p++) {
+            if (*p == 'u') {
+                who |= 04700;
+            } else if (*p == 'g') {
+                who |= 02070;
+            } else if (*p == 'o') {
+                who |= 01007;
+            } else if (*p == 'a') {
+                who |= 07777;
+            } else {
+                break;
+            }
+        }
+        /* With nobody named, everybody is meant, less the umask */
+        mode_t affected = who ? who : (07777 & ~mask);
+        
+        if (*p != '+' && *p != '-' && *p != '=') {
+            return -1;
+        }
+        while (*p == '+' || *p == '-' || *p == '=') {
+            char op = *p++;
+            mode_t bits = 0;
+            if (*p == 'u' || *p == 'g' || *p == 'o') {
+                /* Copy the permissions which another class has now */
+                int shift = *p == 'u' ? 6 : *p == 'g' ? 3 : 0;
+                bits = ((mode >> shift) & 07) * 0111;
+                p++;
+            } else {
+                for (;; p++) {
+                    if (*p == 'r') {
+                        bits |= 0444;
+                    } else if (*p == 'w') {
+                        bits |= 0222;
+                    } else if (*p == 'x') {
+                        bits |= 0111;
+                    } else if (*p == 'X') {
+                        if (is_dir || (mode & 0111)) {
+                            bits |= 0111;
+                        }
+                    } else if (*p == 's') {
+                        bits |= 06000;
+                    } else if (*p == 't') {
+                        bits |= 01000;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            bits &= affected;
+            if (op == '+') {
+                mode |= bits;
+            } else if (op == '-') {
+                mode &= ~bits;
+            } else {
+                mode = (mode & ~(who ? who : 07777)) | bits;
+            }
+        }
+    } while (*p == ',' && *++p);
+    
+    if (*p) {
+        return -1;
+    }
+    *result = mode;
     return 0;
 }
 
-static int do_chmod_file(const char *path, mode_t mode)
+/* The perm attribute, already checked, and the umask it is read against */
+static const char *mode_spec;
+static mode_t mode_mask;
+
+static mode_t mode_for(const struct stat *st)
 {
-    if (chmod(path, mode) != 0) {
+    mode_t result = st->st_mode & 07777;
+    apply_mode(mode_spec, st->st_mode, S_ISDIR(st->st_mode), mode_mask, &result);
+    return result;
+}
+
+static int do_chmod_file(const char *path)
+{
+    struct stat st;
+    mode_t mode = 0;
+    
+    if (stat(path, &st) != 0 || (mode = mode_for(&st), chmod(path, mode)) != 0) {
         fprintf(stderr, "chmod: cannot change mode of '%s': %s\n", path, strerror(errno));
         return failonerror ? -1 : 0;
     }
@@ -598,9 +708,13 @@ static int do_chmod_file(const char *path, mode_t mode)
  * supported by fchmodat() (notably absent on Linux, present on
  * macOS/BSD), so using it here would be a portability hazard for no
  * behavioural gain. */
-static int do_chmod_at(int dfd, const char *name, const char *display_path, mode_t mode)
+static int do_chmod_at(int dfd, const char *name, const char *display_path)
 {
-    if (fchmodat(dfd, name, mode, 0) != 0) {
+    struct stat st;
+    mode_t mode = 0;
+    
+    if (fstatat(dfd, name, &st, 0) != 0 ||
+        (mode = mode_for(&st), fchmodat(dfd, name, mode, 0)) != 0) {
         fprintf(stderr, "chmod: cannot change mode of '%s': %s\n", display_path, strerror(errno));
         return failonerror ? -1 : 0;
     }
@@ -626,7 +740,24 @@ static int do_chmod_at(int dfd, const char *name, const char *display_path, mode
  * finding (cpp/toctou-race-condition). Takes ownership of dfd (always
  * closes it, via closedir()).
  */
-static int chmod_recursive_contents(int dfd, const char *display_path, mode_t mode,
+/* Change an already-open directory */
+static int do_chmod_fd(int fd, const char *display_path)
+{
+    struct stat st;
+    mode_t mode = 0;
+    
+    if (fstat(fd, &st) != 0 || (mode = mode_for(&st), fchmod(fd, mode)) != 0) {
+        fprintf(stderr, "chmod: cannot change mode of '%s': %s\n", display_path, strerror(errno));
+        return failonerror ? -1 : 0;
+    }
+    
+    if (verbose)
+        printf("chmod %o %s\n", mode, display_path);
+    
+    return 0;
+}
+
+static int chmod_recursive_contents(int dfd, const char *display_path,
                                      int do_files, int do_dirs)
 {
     DIR *dir;
@@ -651,21 +782,15 @@ static int chmod_recursive_contents(int dfd, const char *display_path, mode_t mo
 
         child_dfd = openat(dfd, entry->d_name, O_RDONLY | O_DIRECTORY);
         if (child_dfd >= 0) {
-            if (do_dirs && fchmod(child_dfd, mode) != 0) {
-                fprintf(stderr, "chmod: cannot change mode of '%s': %s\n",
-                        child_display, strerror(errno));
-                if (failonerror) {
-                    ret = -1;
-                }
-            } else if (do_dirs && verbose) {
-                printf("chmod %o %s\n", mode, child_display);
+            if (do_dirs && do_chmod_fd(child_dfd, child_display) != 0) {
+                ret = -1;
             }
-            if (chmod_recursive_contents(child_dfd, child_display, mode,
+            if (chmod_recursive_contents(child_dfd, child_display,
                                           do_files, do_dirs) != 0) {
                 ret = -1;
             }
         } else if (errno == ENOTDIR) {
-            if (do_files && do_chmod_at(dfd, entry->d_name, child_display, mode) != 0) {
+            if (do_files && do_chmod_at(dfd, entry->d_name, child_display) != 0) {
                 ret = -1;
             }
         } else {
@@ -677,7 +802,7 @@ static int chmod_recursive_contents(int dfd, const char *display_path, mode_t mo
     return ret;
 }
 
-static int chmod_recursive(const char *path, mode_t mode, const char *type_filter)
+static int chmod_recursive(const char *path, const char *type_filter)
 {
     int dfd;
     int ret = 0;
@@ -690,21 +815,16 @@ static int chmod_recursive(const char *path, mode_t mode, const char *type_filte
             /* Not a directory - treat as a plain file/symlink. open()
              * itself already tells us the type; no separate stat()
              * needed (and no TOCTOU gap between a check and this). */
-            return do_files ? do_chmod_file(path, mode) : 0;
+            return do_files ? do_chmod_file(path) : 0;
         }
         return -1;
     }
 
-    if (do_dirs && fchmod(dfd, mode) != 0) {
-        fprintf(stderr, "chmod: cannot change mode of '%s': %s\n", path, strerror(errno));
-        if (failonerror) {
-            ret = -1;
-        }
-    } else if (do_dirs && verbose) {
-        printf("chmod %o %s\n", mode, path);
+    if (do_dirs && do_chmod_fd(dfd, path) != 0) {
+        ret = -1;
     }
 
-    if (chmod_recursive_contents(dfd, path, mode, do_files, do_dirs) != 0) {
+    if (chmod_recursive_contents(dfd, path, do_files, do_dirs) != 0) {
         ret = -1;
     }
 
@@ -718,7 +838,7 @@ static int chmod_main(void)
     const char *dir = getenv("dir");
     const char *filelist = getenv("filelist");
     const char *type_filter = getenv("type");
-    mode_t mode;
+    mode_t checked;
     int errors = 0;
     
     if (!perm) {
@@ -726,22 +846,22 @@ static int chmod_main(void)
         return 1;
     }
     
-    mode = parse_mode(perm);
-    if (mode == 0) {
-        /* Fall back to system chmod for symbolic modes */
-        /* For now, report error */
-        fprintf(stderr, "chmod: invalid mode '%s' (symbolic modes not yet supported)\n", perm);
+    mode_mask = umask(0);
+    umask(mode_mask);
+    if (apply_mode(perm, 0, 0, mode_mask, &checked) != 0) {
+        fprintf(stderr, "chmod: invalid mode '%s'\n", perm);
         return 1;
     }
+    mode_spec = perm;
     
     /* Single file mode */
     if (file) {
-        return do_chmod_file(file, mode);
+        return do_chmod_file(file);
     }
     
     /* Directory mode (recursive) */
     if (dir) {
-        return chmod_recursive(dir, mode, type_filter);
+        return chmod_recursive(dir, type_filter);
     }
     
     /* File list mode */
@@ -756,7 +876,7 @@ static int chmod_main(void)
                 if (line_len > 0 && line_len < PATH_MAX) {
                     strncpy(path, line_start, line_len);
                     path[line_len] = '\0';
-                    if (path[0] && do_chmod_file(path, mode) != 0)
+                    if (path[0] && do_chmod_file(path) != 0)
                         errors++;
                 }
                 line_start = p + 1;
@@ -909,7 +1029,6 @@ static int copy_main(void)
     const char *tofile = getenv("tofile");
     const char *todir = getenv("todir");
     const char *filelist = getenv("filelist");
-    const char *basedir = getenv("basedir");
     int errors = 0;
     
     preserve_mtime = env_is_true("preservelastmodified");
@@ -941,7 +1060,7 @@ static int copy_main(void)
         const char *p = filelist;
         const char *line_start = filelist;
         char src_path[PATH_MAX], dest_path[PATH_MAX];
-        size_t basedir_len = basedir ? strlen(basedir) : 0;
+        const char *relatives = getenv("relativelist");
         
         while (*p) {
             if (*p == '\n' || *(p + 1) == '\0') {
@@ -951,14 +1070,8 @@ static int copy_main(void)
                     src_path[line_len] = '\0';
                     
                     if (src_path[0]) {
-                        const char *rel_path = src_path;
-                        if (basedir && basedir_len > 0 &&
-                            strncmp(src_path, basedir, basedir_len) == 0 &&
-                            src_path[basedir_len] == '/') {
-                            rel_path = src_path + basedir_len + 1;
-                        }
-                        
-                        snprintf(dest_path, PATH_MAX, "%s/%s", todir, rel_path);
+                        destination_path(dest_path, todir, src_path, &relatives,
+                                         env_is_true("flatten"));
                         if (copy_file(src_path, dest_path) != 0)
                             errors++;
                     }

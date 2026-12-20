@@ -47,6 +47,8 @@ gantt_SOURCES = \
 	src/target.c \
 	src/task.c \
 	src/exec.c \
+	src/checksum.c \
+	src/fixcrlf.c \
 	src/fileset.c \
 	src/selector.c \
 	src/path.c \

@@ -34,6 +34,8 @@ target_t *target_alloc(project_t *project)
     target->depends_list = NULL;
     target->if_condition = NULL;
     target->unless_condition = NULL;
+    target->import_depth = 0;
+    target->qualified_name = NULL;
     
     return target;
 }
@@ -46,6 +48,7 @@ void target_free(target_t *target)
     
     free(target->name);
     free(target->description);
+    free(target->qualified_name);
     
     /* Free tasks */
     slist_t *list = target->task_list;

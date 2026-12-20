@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `<import>`, including nested and optional imports and Ant's target
+  overriding (`project.target` reaches the overridden target)
+- `<macrodef>` with `<attribute>` and `<sequential>` (`<element>` and `<text>`
+  are not yet supported)
+- Tasks outside any target now run as the buildfile is read
+- `<available>` inside `<condition>`
+- Symbolic modes in `<chmod>`, such as `ugo+rx`
+- Module paths in `<javac>` (`<modulepath>`, `modulepath`, `modulepathref`
+  and the `upgrademodulepath` equivalents)
+- `<fixcrlf>` for line endings (`tab` and `eof="add"` are not supported)
+- `<checksum>` (without `format`, `pattern` or `totalproperty`)
+
+### Fixed
+- `<copy>` and `<move>` place fileset files relative to the fileset's
+  directory, not the project's, and `<copy>` honours `flatten`
+- `<jar>` adds fileset files from their own directories, keeps one copy of a
+  repeated name, and expands properties in a nested `<manifest>`
+- `**` in a pattern may stand for no directory at all, and filesets apply
+  Ant's default excludes
+- A command writing much to stderr no longer hangs the build
+- `<compilerarg>` values have properties expanded, and `path.separator` and
+  `file.separator` are defined
+- `<zip>` honours `includes`, `excludes` and nested patterns, stores fileset
+  files under their relative names, and replaces an existing archive
+- `<javac>` compiles only the `.java` files its patterns match, compiles any
+  which have no class file yet, and honours `sourcepath=""`
+- A nested `<include>` now limits `<javac>` and `<jar>`; it was added to a
+  default pattern which already matched everything
+- A fileset with no include patterns matches everything, not nothing, and
+  `includes` and `excludes` attributes accept lists
+- `<delete>` (and other tasks) no longer fail when a fileset matches nothing
+- `<xmlproperty>`: `keeproot="false"`, the dot after a prefix, and element
+  names containing dots
+- Top-level `<property environment="env">` defines `env.NAME`, not `envNAME`
+
+### Changed
+- Unsupported top-level elements are now reported instead of silently skipped
+
 ## [2.0.0] - 2026-09-25
 
 This is the first release to use strict [Semantic Versioning](https://semver.org/)

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<project name="fixcrlf-test" default="all">
+    <property name="dir" value="build"/>
+    <target name="all">
+        <mkdir dir="${dir}/unix"/>
+        <mkdir dir="${dir}/asis"/>
+        <mkdir dir="${dir}/single"/>
+        <copy todir="${dir}/inplace">
+            <fileset dir="data"/>
+        </copy>
+        <!-- in place, chosen by the includes attribute -->
+        <fixcrlf srcdir="${dir}/inplace" includes="**/*.bat" eol="crlf"/>
+        <!-- to another directory, chosen by nested patterns -->
+        <fixcrlf srcdir="data" destdir="${dir}/unix" eol="unix">
+            <include name="**/*"/>
+            <exclude name="**/*.bat"/>
+        </fixcrlf>
+        <fixcrlf srcdir="data" destdir="${dir}/asis" includes="mixed.txt" eol="crlf" fixlast="false"/>
+        <fixcrlf file="data/mixed.txt" destdir="${dir}/single" eol="mac"/>
+    </target>
+
+    <target name="unsupported">
+        <fixcrlf srcdir="data" destdir="${dir}/tabs" tab="add"/>
+    </target>
+</project>

@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<project name="unsupported-test" default="all">
+    <description>Elements gantt skips must be reported</description>
+    <nosuchthing name="x"><nested/></nosuchthing>
+    <target name="all">
+        <echo>ok</echo>
+    </target>
+</project>

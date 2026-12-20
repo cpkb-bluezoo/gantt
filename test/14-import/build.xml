@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<project name="import-test" default="all">
+    <property name="who" value="main"/>
+    <import file="common/base.xml"/>
+    <import file="common/base.xml"/>
+    <import file="common/absent.xml" optional="true"/>
+
+    <!-- overrides base.xml's target, and builds on it -->
+    <target name="compile" depends="base.compile">
+        <echo file="build/log.txt" append="true">main-compile;</echo>
+    </target>
+
+    <target name="all" depends="compile,from-nested">
+        <echo file="build/log.txt" append="true">all ${from.base} ${from.nested} ${who} ${who.base};</echo>
+        <pathconvert property="base.files.list" refid="base.files"/>
+        <echo file="build/path.txt">${base.files.list}</echo>
+    </target>
+
+    <!-- also overrides, although defined after the import -->
+    <target name="prepare">
+        <mkdir dir="build"/>
+        <echo file="build/log.txt">main-prepare;</echo>
+    </target>
+</project>

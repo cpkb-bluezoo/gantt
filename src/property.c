@@ -1431,6 +1431,30 @@ static bool evaluate_os_cond(xml_node_t *node, project_t *project)
 }
 
 /**
+ * Evaluate <available> condition, by running the <available> task against a
+ * property which exists only for the duration of the test.
+ */
+static bool evaluate_available_cond(xml_node_t *node, project_t *project)
+{
+    static const char *probe = "gantt.condition.available";
+    task_t *task = task_alloc(NULL);
+    if (!task || !task_init(task, node)) {
+        task_free(task);
+        return false;
+    }
+    /* The node belongs to the enclosing <condition> */
+    task->xml_node = NULL;
+    hashtable_insert(task->attribute_dict, "property", (void *)probe);
+    
+    available_invoke(task, project);
+    task_free(task);
+    
+    char *result = hashtable_remove(project->property_dict, probe);
+    free(result);
+    return result != NULL;
+}
+
+/**
  * Evaluate <and> condition - all children must be true.
  */
 static bool evaluate_and_cond(xml_node_t *node, project_t *project)
@@ -1491,6 +1515,9 @@ static bool evaluate_xml_condition(xml_node_t *node, project_t *project)
     }
     if (xml_streq(node->name, "isfalse")) {
         return evaluate_isfalse_cond(node, project);
+    }
+    if (xml_streq(node->name, "available")) {
+        return evaluate_available_cond(node, project);
     }
     if (xml_streq(node->name, "os")) {
         return evaluate_os_cond(node, project);
@@ -2052,7 +2079,10 @@ typedef struct {
     bool keeproot;        /* Keep root element in path */
     bool semantic;        /* Semantic attribute processing */
     int depth;
+    size_t lengths[256];  /* Path length before each open element */
 } xmlprop_ctx_t;
+
+#define XMLPROP_MAX_DEPTH 256
 
 /* XML element start handler for xmlproperty */
 static void xmlprop_start(void *data, const char *name, const char **attrs)
@@ -2060,17 +2090,26 @@ static void xmlprop_start(void *data, const char *name, const char **attrs)
     xmlprop_ctx_t *ctx = data;
     char new_path[1024];
     
+    /* Element names may contain dots, so remember where each one started */
+    if (ctx->depth < XMLPROP_MAX_DEPTH) {
+        ctx->lengths[ctx->depth] = strlen(ctx->path);
+    }
     ctx->depth++;
     
     /* Build path */
-    if (ctx->path[0] == '\0') {
+    const char *prefix = ctx->prefix ? ctx->prefix : "";
+    const char *dot = prefix[0] && prefix[strlen(prefix) - 1] != '.' ? "." : "";
+    
+    if (ctx->depth == 1) {
         /* Root element */
         if (ctx->keeproot) {
-            snprintf(new_path, sizeof(new_path), "%s%s", 
-                     ctx->prefix ? ctx->prefix : "", name);
+            snprintf(new_path, sizeof(new_path), "%s%s%s", prefix, dot, name);
         } else {
             new_path[0] = '\0';
         }
+    } else if (ctx->path[0] == '\0') {
+        /* Child of a root which is left out */
+        snprintf(new_path, sizeof(new_path), "%s%s%s", prefix, dot, name);
     } else {
         snprintf(new_path, sizeof(new_path), "%s.%s", ctx->path, name);
     }
@@ -2125,11 +2164,8 @@ static void xmlprop_end(void *data, const char *name)
     ctx->depth--;
     
     /* Pop path segment */
-    char *last_dot = strrchr(ctx->path, '.');
-    if (last_dot) {
-        *last_dot = '\0';
-    } else {
-        ctx->path[0] = '\0';
+    if (ctx->depth < XMLPROP_MAX_DEPTH) {
+        ctx->path[ctx->lengths[ctx->depth]] = '\0';
     }
 }
 

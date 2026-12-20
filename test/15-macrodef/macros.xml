@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<project name="macros">
+    <macrodef name="note">
+        <attribute name="text"/>
+        <attribute name="suffix" default="${default.suffix}"/>
+        <sequential>
+            <echo file="build/log.txt" append="true">@{text}@{suffix};</echo>
+        </sequential>
+    </macrodef>
+</project>

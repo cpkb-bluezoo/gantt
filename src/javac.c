@@ -197,16 +197,13 @@ static bool needs_compilation(const char *source_file, const char *src_dir,
         return true;
     }
     
-    /* Check if class file exists and compare timestamps */
+    /* A source without a class file is compiled, as in Ant */
     if (stat(class_file, &class_stat) != 0) {
-        /* Class file doesn't exist - maybe source defines different type names.
-         * Check if any class file in the package is newer than the source. */
         free(class_file);
-        needs_compile = !has_newer_class_in_dir(package_dir, src_stat.st_mtime, NULL);
         free(package_dir);
         free(class_basename);
         free(relative_path);
-        return needs_compile;
+        return true;
     }
     
     /* Compare modification times */
@@ -232,6 +229,8 @@ static bool needs_compilation(const char *source_file, const char *src_dir,
  *   bootclasspath   - Bootstrap classpath
  *   bootclasspathref - Reference to bootstrap classpath
  *   extdirs         - Extension directories
+ *   modulepath      - Module path (--module-path), also modulepathref
+ *   upgrademodulepath - Upgradeable modules, also upgrademodulepathref
  *   encoding        - Source file encoding (-encoding)
  *   source          - Source compatibility version (-source)
  *   target          - Target JVM version (-target)
@@ -252,6 +251,7 @@ static bool needs_compilation(const char *source_file, const char *src_dir,
  *   <classpath>     - Classpath elements
  *   <sourcepath>    - Source path elements
  *   <bootclasspath> - Bootstrap classpath elements
+ *   <modulepath>    - Module path elements
  *   <compilerarg>   - Additional compiler arguments
  *   <src>           - Source directories (fileset)
  */
@@ -395,10 +395,10 @@ bool javac_invoke(task_t *task, project_t *project)
         arg_ptr = slist_append(arg_ptr, value);
     }
     
-    /* srcdir / sourcepath */
-    value = hashtable_lookup(task->attribute_dict, SRC_DIR);
+    /* sourcepath, which may be empty, else srcdir */
+    value = hashtable_lookup(task->attribute_dict, "sourcepath");
     if (!value) {
-        value = hashtable_lookup(task->attribute_dict, "sourcepath");
+        value = hashtable_lookup(task->attribute_dict, SRC_DIR);
     }
     if (value) {
         value = resolve_variables(strdup(value), project);
@@ -454,6 +454,34 @@ bool javac_invoke(task_t *task, project_t *project)
         }
     }
     
+    /* modulepath and upgrademodulepath: nested, by reference or as text */
+    static const char *const module_paths[][3] = {
+        { "modulepath", "modulepathref", "--module-path" },
+        { "upgrademodulepath", "upgrademodulepathref", "--upgrade-module-path" }
+    };
+    for (i = 0; i < 2; i++) {
+        char *joined = NULL;
+        path_list = hashtable_lookup(task->path_dict, module_paths[i][0]);
+        if (!path_list) {
+            value = hashtable_lookup(task->attribute_dict, module_paths[i][1]);
+            if (value) {
+                path_list = hashtable_lookup(project->path_dict, value);
+            }
+        }
+        if (path_list) {
+            joined = list_to_string(resolve_path(path_list, project), PATH_SEPARATOR_S);
+        } else {
+            value = hashtable_lookup(task->attribute_dict, module_paths[i][0]);
+            if (value) {
+                joined = resolve_variables(strdup(value), project);
+            }
+        }
+        if (joined && *joined) {
+            arg_ptr = slist_append(arg_ptr, strdup(module_paths[i][2]));
+            arg_ptr = slist_append(arg_ptr, joined);
+        }
+    }
+    
     /* extdirs */
     value = hashtable_lookup(task->attribute_dict, "extdirs");
     if (value) {
@@ -501,7 +529,7 @@ bool javac_invoke(task_t *task, project_t *project)
     while (compilerarg_list) {
         value = compilerarg_list->data;
         if (value && *value) {
-            arg_ptr = slist_append(arg_ptr, strdup(value));
+            arg_ptr = slist_append(arg_ptr, resolve_variables(strdup(value), project));
         }
         compilerarg_list = slist_next(compilerarg_list);
     }
@@ -530,6 +558,13 @@ bool javac_invoke(task_t *task, project_t *project)
         file_ptr = slist_next(file_list);
         while (file_ptr) {
             value = file_ptr->data;
+            
+            /* Patterns may match resources as well: only .java files are
+             * sources, as in Ant */
+            if (!str_has_suffix(value, ".java")) {
+                file_ptr = slist_next(file_ptr);
+                continue;
+            }
             
             /* Apply selector filtering (e.g., to exclude files with missing deps) */
             if (task->selector_list) {

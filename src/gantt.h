@@ -154,6 +154,7 @@ struct project
     hashtable_t *path_dict;     /* Paths by id */
     hashtable_t *fileset_dict;  /* Filesets by id */
     hashtable_t *selector_dict; /* Named selectors by id */
+    hashtable_t *macro_dict;    /* <macrodef> XML trees by name */
 };
 
 project_t *project_alloc(void);
@@ -162,6 +163,9 @@ bool project_init(project_t *project, xml_node_t *node);
 
 /* Direct parsing - builds project without intermediate DOM */
 project_t *parse_project(const char *filename, slist_t *cmd_props);
+
+/* Expand and run a <macrodef> invocation */
+bool macro_invoke(task_t *task, project_t *project, xml_node_t *macro);
 
 /* ========================================================================
  * Targets
@@ -176,6 +180,8 @@ struct target
     slist_t *depends_list;      /* List of dependencies for this target */
     char *if_condition;
     char *unless_condition;
+    int import_depth;           /* 0 for the main buildfile, else imported */
+    char *qualified_name;       /* "project.target" if imported, else NULL */
 };
 
 target_t *target_alloc(project_t *project);
@@ -205,6 +211,8 @@ task_t *task_alloc(target_t *target);
 void task_free(task_t *task);
 bool task_init(task_t *task, xml_node_t *node);
 bool task_invoke(task_t *task, project_t *project);
+/* Whether there is a macro, built-in or executable to run a task of this name */
+bool task_exists(const char *name, project_t *project);
 void task_log(task_t *task, int level, const char *message);
 bool task_spawn(task_t *task, const char *dir, char **argv, char **envp);
 
@@ -220,6 +228,8 @@ bool task_init_children(task_t *task, xml_node_t *node);
 typedef bool (*task_invoke_fn)(task_t *task, project_t *project);
 
 /* Built-in task implementations */
+bool checksum_invoke(task_t *task, project_t *project);
+bool fixcrlf_invoke(task_t *task, project_t *project);
 bool javac_invoke(task_t *task, project_t *project);
 bool javadoc_invoke(task_t *task, project_t *project);
 bool jar_invoke(task_t *task, project_t *project);
@@ -299,6 +309,7 @@ bool fileset_init(fileset_t *fileset, xml_node_t *node);
 /* Direct fileset creation for SAX parsing */
 fileset_t *fileset_create(const char *name, const char **attrs);
 void fileset_add_selector(fileset_t *fileset, selector_t *selector);
+void fileset_add_patterns(fileset_t *fileset, const char *list, unsigned int type);
 
 bool resolve_fileset(fileset_t *fileset, slist_t *files, project_t *project);
 

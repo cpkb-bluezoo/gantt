@@ -398,7 +398,18 @@ bool task_init_children(task_t *task, xml_node_t *node)
     
     /* Tasks that are implicit filesets */
     if (!task->fileset_list) {
-        if (xml_streq(task->name, JAVAC) ||
+        /* <zip> here is inside <sequential> and the like */
+        const char *basedir = xml_node_get_attr(node, BASE_DIR);
+        if (xml_streq(task->name, "zip") && basedir) {
+            const char *attrs[] = { "dir", basedir, NULL };
+            fileset = fileset_create(task->name, attrs);
+            fileset_add_patterns(fileset, xml_node_get_attr(node, INCLUDES),
+                                 SELECTOR_INCLUDE);
+            fileset_add_patterns(fileset, xml_node_get_attr(node, EXCLUDES),
+                                 SELECTOR_EXCLUDE);
+            task_add_fileset(task, fileset);
+        }
+        else if (xml_streq(task->name, JAVAC) ||
             xml_streq(task->name, JAR)) {
             fileset = fileset_alloc();
             fileset_init(fileset, node);
@@ -572,6 +583,77 @@ static char **build_fallback_argv(task_t *task, project_t *project, unsigned int
     return argv;
 }
 
+static void init_invoke_dict(void)
+{
+    if (invoke_dict) {
+        return;
+    }
+    /* Populate invoke function hashtable */
+    invoke_dict = hashtable_new();
+    hashtable_insert(invoke_dict, "checksum", checksum_invoke);
+    hashtable_insert(invoke_dict, "fixcrlf", fixcrlf_invoke);
+    hashtable_insert(invoke_dict, JAVAC, javac_invoke);
+    hashtable_insert(invoke_dict, JAR, jar_invoke);
+    hashtable_insert(invoke_dict, JAVA, java_invoke);
+    hashtable_insert(invoke_dict, JAVADOC, javadoc_invoke);
+    hashtable_insert(invoke_dict, TSTAMP, tstamp_invoke);
+    hashtable_insert(invoke_dict, PROPERTY, property_invoke);
+    hashtable_insert(invoke_dict, EXEC, exec_invoke);
+    hashtable_insert(invoke_dict, AVAILABLE, available_invoke);
+    hashtable_insert(invoke_dict, GET, get_invoke);
+    hashtable_insert(invoke_dict, LOADFILE, loadfile_invoke);
+    hashtable_insert(invoke_dict, TEMPFILE, tempfile_invoke);
+    hashtable_insert(invoke_dict, LENGTH, length_invoke);
+    hashtable_insert(invoke_dict, UPTODATE, uptodate_invoke);
+    hashtable_insert(invoke_dict, CONDITION, condition_invoke);
+    hashtable_insert(invoke_dict, ANTCALL, antcall_invoke);
+    hashtable_insert(invoke_dict, INPUT, input_invoke);
+    hashtable_insert(invoke_dict, PATHCONVERT, pathconvert_invoke);
+    hashtable_insert(invoke_dict, SEQUENTIAL, sequential_invoke);
+    hashtable_insert(invoke_dict, PARALLEL, parallel_invoke);
+    hashtable_insert(invoke_dict, XMLPROPERTY, xmlproperty_invoke);
+    hashtable_insert(invoke_dict, APPLY, apply_invoke);
+    hashtable_insert(invoke_dict, "execon", apply_invoke);  /* alias */
+    hashtable_insert(invoke_dict, BASENAME, basename_invoke);
+    hashtable_insert(invoke_dict, DIRNAME, dirname_invoke);
+    hashtable_insert(invoke_dict, FAIL, fail_invoke);
+    hashtable_insert(invoke_dict, ECHO, echo_invoke);
+    hashtable_insert(invoke_dict, "condition", condition_invoke);
+    hashtable_insert(invoke_dict, "local", local_invoke);
+    hashtable_insert(invoke_dict, "native2ascii", native2ascii_invoke);
+    hashtable_insert(invoke_dict, "ivy:resolve", ivy_resolve_invoke);
+    hashtable_insert(invoke_dict, "ivy:retrieve", ivy_retrieve_invoke);
+    hashtable_insert(invoke_dict, "ivy:cachepath", ivy_cachepath_invoke);
+    hashtable_insert(invoke_dict, "ivy:cachefileset", ivy_cachefileset_invoke);
+    hashtable_insert(invoke_dict, "ivy:report", ivy_report_invoke);
+    hashtable_insert(invoke_dict, "ivy:publish", ivy_publish_invoke);
+}
+
+bool task_exists(const char *name, project_t *project)
+{
+    init_invoke_dict();
+    if (hashtable_lookup(project->macro_dict, name) ||
+        hashtable_lookup(invoke_dict, name)) {
+        return true;
+    }
+    char *executable = find_gantt_executable(name, NULL);
+    bool found = executable != NULL;
+    free(executable);
+    return found;
+}
+
+/* The directory which the files of a fileset are relative to */
+static char *fileset_root(fileset_t *fileset, project_t *project)
+{
+    while (fileset && fileset->refid) {
+        fileset = hashtable_lookup(project->fileset_dict, fileset->refid);
+    }
+    if (!fileset || !fileset->dir) {
+        return NULL;
+    }
+    return expand_location(project, resolve_variables(strdup(fileset->dir), project));
+}
+
 /**
  * Execute a task.
  */
@@ -590,47 +672,14 @@ bool task_invoke(task_t *task, project_t *project)
     task_invoke_fn f;
     bool is_gantt_executable;
     
-    /* Built-in tasks */
-    if (!invoke_dict) {
-        /* Populate invoke function hashtable */
-        invoke_dict = hashtable_new();
-        hashtable_insert(invoke_dict, JAVAC, javac_invoke);
-        hashtable_insert(invoke_dict, JAR, jar_invoke);
-        hashtable_insert(invoke_dict, JAVA, java_invoke);
-        hashtable_insert(invoke_dict, JAVADOC, javadoc_invoke);
-        hashtable_insert(invoke_dict, TSTAMP, tstamp_invoke);
-        hashtable_insert(invoke_dict, PROPERTY, property_invoke);
-        hashtable_insert(invoke_dict, EXEC, exec_invoke);
-        hashtable_insert(invoke_dict, AVAILABLE, available_invoke);
-        hashtable_insert(invoke_dict, GET, get_invoke);
-        hashtable_insert(invoke_dict, LOADFILE, loadfile_invoke);
-        hashtable_insert(invoke_dict, TEMPFILE, tempfile_invoke);
-        hashtable_insert(invoke_dict, LENGTH, length_invoke);
-        hashtable_insert(invoke_dict, UPTODATE, uptodate_invoke);
-        hashtable_insert(invoke_dict, CONDITION, condition_invoke);
-        hashtable_insert(invoke_dict, ANTCALL, antcall_invoke);
-        hashtable_insert(invoke_dict, INPUT, input_invoke);
-        hashtable_insert(invoke_dict, PATHCONVERT, pathconvert_invoke);
-        hashtable_insert(invoke_dict, SEQUENTIAL, sequential_invoke);
-        hashtable_insert(invoke_dict, PARALLEL, parallel_invoke);
-        hashtable_insert(invoke_dict, XMLPROPERTY, xmlproperty_invoke);
-        hashtable_insert(invoke_dict, APPLY, apply_invoke);
-        hashtable_insert(invoke_dict, "execon", apply_invoke);  /* alias */
-        hashtable_insert(invoke_dict, BASENAME, basename_invoke);
-        hashtable_insert(invoke_dict, DIRNAME, dirname_invoke);
-        hashtable_insert(invoke_dict, FAIL, fail_invoke);
-        hashtable_insert(invoke_dict, ECHO, echo_invoke);
-        hashtable_insert(invoke_dict, "condition", condition_invoke);
-        hashtable_insert(invoke_dict, "local", local_invoke);
-        hashtable_insert(invoke_dict, "native2ascii", native2ascii_invoke);
-        hashtable_insert(invoke_dict, "ivy:resolve", ivy_resolve_invoke);
-        hashtable_insert(invoke_dict, "ivy:retrieve", ivy_retrieve_invoke);
-        hashtable_insert(invoke_dict, "ivy:cachepath", ivy_cachepath_invoke);
-        hashtable_insert(invoke_dict, "ivy:cachefileset", ivy_cachefileset_invoke);
-        hashtable_insert(invoke_dict, "ivy:report", ivy_report_invoke);
-        hashtable_insert(invoke_dict, "ivy:publish", ivy_publish_invoke);
+    /* Macros take precedence over built-in tasks of the same name */
+    xml_node_t *macro = hashtable_lookup(project->macro_dict, task->name);
+    if (macro) {
+        return macro_invoke(task, project, macro);
     }
     
+    /* Built-in tasks */
+    init_invoke_dict();
     f = (task_invoke_fn)hashtable_lookup(invoke_dict, task->name);
     if (f) {
         return f(task, project);
@@ -648,8 +697,9 @@ bool task_invoke(task_t *task, project_t *project)
     if (is_gantt_executable) {
         /* Gantt executables receive attributes via environment variables */
         argc = 1;
-        /* Extra slots: GANTT_TASK_NAME, filelist (if filesets present), basedir */
-        envc = slist_length(task->attribute_list) + 3;
+        /* Extra slots: GANTT_TASK_NAME, basedir, and filelist and relativelist
+         * if filesets are present */
+        envc = slist_length(task->attribute_list) + 4;
         
         /* Prepare argv */
         argv = malloc(sizeof(char *) * (argc + 1));
@@ -679,30 +729,46 @@ bool task_invoke(task_t *task, project_t *project)
         /* Resolve filesets and pass as filelist */
         if (task->fileset_list) {
             string_t *filelist_str = string_new("");
+            /* The same files, each relative to its own fileset */
+            string_t *relative_str = string_new("");
             slist_t *fs_ptr = task->fileset_list;
             while (fs_ptr) {
                 fileset_t *fs = fs_ptr->data;
                 slist_t *files = slist_new(NULL);  /* Dummy head */
                 if (resolve_fileset(fs, files, project)) {
                     slist_t *file_ptr = slist_next(files);
+                    char *root = fileset_root(fs, project);
+                    size_t root_len = root ? strlen(root) : 0;
                     while (file_ptr) {
                         if (filelist_str->len > 0) {
                             string_append(filelist_str, "\n");
+                            string_append(relative_str, "\n");
                         }
                         string_append(filelist_str, (char *)file_ptr->data);
+                        const char *relative = file_ptr->data;
+                        if (root && strncmp(relative, root, root_len) == 0) {
+                            relative += root_len;
+                            while (*relative == DIR_SEPARATOR) {
+                                relative++;
+                            }
+                        }
+                        string_append(relative_str, relative);
                         file_ptr = slist_next(file_ptr);
                     }
+                    free(root);
                 }
                 slist_free_full(files, free);
                 fs_ptr = slist_next(fs_ptr);
             }
-            if (filelist_str->len > 0) {
-                char *filelist_value = string_free(filelist_str, false);
-                envp[i++] = str_concat("filelist", "=", filelist_value, NULL);
-                free(filelist_value);
-            } else {
-                string_free(filelist_str, true);
-            }
+            /* Passed even when empty, which tells the task that a fileset
+             * was given and matched nothing */
+            char *filelist_value = string_free(filelist_str, false);
+            envp[i++] = str_concat("filelist", "=", filelist_value, NULL);
+            free(filelist_value);
+            
+            char *relative_value = string_free(relative_str, false);
+            envp[i++] = str_concat("relativelist", "=", relative_value, NULL);
+            free(relative_value);
         }
         
         /* Extra attributes */

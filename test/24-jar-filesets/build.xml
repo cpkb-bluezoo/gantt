@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<project name="jar-filesets-test" default="all">
+    <property name="version" value="1.2"/>
+    <target name="all">
+        <mkdir dir="build"/>
+        <!-- entries are relative to each fileset; the same name twice is
+             not an error -->
+        <jar destfile="build/sets.jar">
+            <fileset dir="one">
+                <exclude name="p/skip.txt"/>
+            </fileset>
+            <fileset dir="two"/>
+        </jar>
+        <jar destfile="build/first.jar" duplicate="preserve">
+            <fileset dir="one"/>
+            <fileset dir="two"/>
+        </jar>
+        <!-- "**/" may match no directory at all -->
+        <jar destfile="build/patterns.jar">
+            <fileset dir="three">
+                <include name="pkg/**/*.properties"/>
+            </fileset>
+        </jar>
+        <jar destfile="build/middle.jar">
+            <fileset dir="three" includes="**/sub/**/*.txt,pkg/sub/"/>
+        </jar>
+        <!-- editor and system files are left out unless asked for -->
+        <jar destfile="build/defaults.jar" basedir="three"/>
+        <jar destfile="build/everything.jar">
+            <fileset dir="three" defaultexcludes="no"/>
+        </jar>
+        <jar destfile="build/base.jar" basedir="one">
+            <manifest>
+                <attribute name="Implementation-Version" value="${version}"/>
+            </manifest>
+        </jar>
+    </target>
+</project>

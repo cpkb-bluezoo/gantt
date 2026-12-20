@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<project name="modulepath-test" default="all">
+    <path id="modules">
+        <pathelement location="build/lib"/>
+    </path>
+
+    <target name="all">
+        <mkdir dir="build/lib"/>
+        <mkdir dir="build/nested"/>
+        <mkdir dir="build/reference"/>
+        <mkdir dir="build/attribute"/>
+        <javac srcdir="lib" destdir="build/lib" includeantruntime="false"/>
+        <javac srcdir="app" destdir="build/nested" includeantruntime="false">
+            <modulepath refid="modules"/>
+        </javac>
+        <javac srcdir="app" destdir="build/reference" modulepathref="modules"
+               includeantruntime="false"/>
+        <javac srcdir="app" destdir="build/attribute" modulepath="build/lib"
+               includeantruntime="false"/>
+        <!-- one descriptor over classes compiled into other directories -->
+        <mkdir dir="build/part1"/>
+        <mkdir dir="build/part2"/>
+        <mkdir dir="build/all"/>
+        <javac srcdir="part1" destdir="build/part1" includeantruntime="false"/>
+        <javac srcdir="part2" destdir="build/part2" includeantruntime="false"/>
+        <property name="patch"
+                  value="${basedir}/build/part1${path.separator}${basedir}/build/part2"/>
+        <javac srcdir="all" destdir="build/all" includeantruntime="false">
+            <compilerarg value="--patch-module"/>
+            <compilerarg value="org.example.all=${patch}"/>
+        </javac>
+    </target>
+</project>

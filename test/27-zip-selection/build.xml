@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<project name="zip-selection-test" default="all">
+    <property name="name" value="keep"/>
+    <target name="all">
+        <mkdir dir="build"/>
+        <zip destfile="build/attributes.zip" basedir="data"
+             includes="${name}/**" excludes="**/*.log"/>
+        <zip destfile="build/nested.zip" basedir="data">
+            <include name="keep/**"/>
+            <exclude name="**/*.log"/>
+        </zip>
+        <zip destfile="build/sets.zip">
+            <fileset dir="data/keep"/>
+            <fileset dir="other"/>
+        </zip>
+        <sequential>
+            <zip destfile="build/sequential.zip" basedir="data" includes="top.txt"/>
+        </sequential>
+        <!-- an archive is made afresh, not added to -->
+        <zip destfile="build/fresh.zip" basedir="other"/>
+        <zip destfile="build/fresh.zip" basedir="data" includes="top.txt"/>
+    </target>
+</project>

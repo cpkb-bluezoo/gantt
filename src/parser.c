@@ -40,6 +40,7 @@ typedef enum {
     PARSE_PATH,           /* Inside a top-level <path> */
     PARSE_FILESET,        /* Inside a top-level <fileset> */
     PARSE_SELECTOR,       /* Inside a top-level <selector> */
+    PARSE_MACRO,          /* Inside a <macrodef> (building XML node tree) */
     PARSE_SKIP            /* Skipping ignored elements (description, etc.) */
 } parse_state_t;
 
@@ -54,6 +55,19 @@ typedef struct state_entry {
 typedef struct {
     project_t *project;
     char *filename;
+    XML_Parser parser;         /* NULL while expanding a macro */
+    
+    /* <import> handling */
+    char *project_name;        /* Name of the project in this file */
+    int import_depth;          /* 0 for the main buildfile */
+    hashtable_t *imported;     /* Real paths of the files already read */
+    
+    /* Holds a task written outside any target while it is read */
+    target_t *project_task;
+    
+    /* <macrodef> being built */
+    xml_node_t *macro_root;
+    xml_node_t *macro_node;
     
     /* Current parsing state */
     parse_state_t state;
@@ -168,17 +182,85 @@ static void handle_project_start(parse_context_t *ctx, const char **attrs)
     
     const char *val = get_attr(attrs, "name");
     if (val) {
-        project->name = strdup(val);
+        free(ctx->project_name);
+        ctx->project_name = strdup(val);
+        
+        char *key = str_concat("ant.file.", val, NULL);
+        char *real = realpath(ctx->filename, NULL);
+        if (!hashtable_lookup(project->property_dict, key)) {
+            hashtable_insert(project->property_dict, key,
+                             strdup(real ? real : ctx->filename));
+        }
+        free(real);
+        free(key);
     }
     
-    val = get_attr(attrs, "default");
-    if (val) {
-        project->default_target = strdup(val);
+    /* The name and default of an imported project are not the build's */
+    if (ctx->import_depth == 0) {
+        if (val) {
+            project->name = strdup(val);
+        }
+        val = get_attr(attrs, "default");
+        if (val) {
+            project->default_target = strdup(val);
+        }
     }
     
     /* basedir is handled separately in parse_project() before parsing */
     
     ctx->state = PARSE_PROJECT;
+}
+
+/*
+ * Add a target to the dictionary. A target in an importing file overrides an
+ * imported one of the same name, wherever the <import> appears; between two
+ * imported files at the same level, the first wins. Imported targets stay
+ * reachable as "project.target".
+ */
+static void register_target(parse_context_t *ctx, target_t *target)
+{
+    project_t *project = ctx->project;
+    
+    if (!target->name) {
+        return;
+    }
+    
+    char *qualified = ctx->import_depth > 0 && ctx->project_name
+        ? str_concat(ctx->project_name, ".", target->name, NULL) : NULL;
+    if (qualified) {
+        hashtable_insert(project->target_dict, qualified, target);
+        target->qualified_name = strdup(qualified);
+    }
+    
+    target_t *existing = hashtable_lookup(project->target_dict, target->name);
+    target_t *shadowed = NULL;
+    if (!existing || existing->import_depth > target->import_depth) {
+        hashtable_insert(project->target_dict, target->name, target);
+        shadowed = existing;
+    } else if (target->import_depth > 0) {
+        shadowed = target;
+    } else {
+        /* Two targets of the same name in the main buildfile */
+        hashtable_insert(project->target_dict, target->name, target);
+    }
+    
+    /* A shadowed target takes its qualified name, so that the target which
+     * overrides it can depend on it without appearing to depend on itself */
+    if (shadowed) {
+        if (shadowed == target) {
+            if (qualified) {
+                free(target->name);
+                target->name = strdup(qualified);
+            }
+        } else {
+            if (shadowed->qualified_name) {
+                free(shadowed->name);
+                shadowed->name = strdup(shadowed->qualified_name);
+            }
+        }
+    }
+    
+    free(qualified);
 }
 
 static void handle_target_start(parse_context_t *ctx, const char **attrs)
@@ -216,16 +298,14 @@ static void handle_target_start(parse_context_t *ctx, const char **attrs)
     }
     
     /* Add to project */
-    if (!ctx->target_list_tail) {
+    if (!ctx->project->target_list) {
         ctx->project->target_list = slist_new(target);
-        ctx->target_list_tail = ctx->project->target_list;
     } else {
-        ctx->target_list_tail = slist_append(ctx->target_list_tail, target);
+        slist_append(slist_last(ctx->project->target_list), target);
     }
     
-    if (target->name) {
-        hashtable_insert(ctx->project->target_dict, target->name, target);
-    }
+    target->import_depth = ctx->import_depth;
+    register_target(ctx, target);
     
     ctx->current_target = target;
     ctx->task_list_tail = NULL;
@@ -311,6 +391,8 @@ static void handle_property_element(parse_context_t *ctx, const char **attrs)
     else if (environment) {
         /* Load environment variables with prefix */
         extern char **environ;
+        size_t prefix_len = strlen(environment);
+        const char *dot = prefix_len && environment[prefix_len - 1] == '.' ? "" : ".";
         for (char **env = environ; *env; env++) {
             char *eq = strchr(*env, '=');
             if (!eq) {
@@ -321,7 +403,7 @@ static void handle_property_element(parse_context_t *ctx, const char **attrs)
             char *env_name = strndup(*env, name_len);
             char *env_value = strdup(eq + 1);
             
-            char *full_name = str_concat(environment, env_name, NULL);
+            char *full_name = str_concat(environment, dot, env_name, NULL);
             
             if (!hashtable_lookup(project->property_dict, full_name)) {
                 hashtable_insert(project->property_dict, full_name, env_value);
@@ -402,6 +484,95 @@ static void handle_selector_definition_start(parse_context_t *ctx, const char *n
     ctx->selector_stack = NULL;  /* Start fresh stack */
     
     push_state(ctx, PARSE_SELECTOR, NULL);
+}
+
+/* ========================================================================
+ * <import> and <macrodef>
+ * ======================================================================== */
+
+static bool parse_file(parse_context_t *ctx, const char *contents, size_t length);
+
+static void handle_import_element(parse_context_t *ctx, const char **attrs)
+{
+    const char *file = get_attr(attrs, "file");
+    if (!file) {
+        ctx->error = true;
+        snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                 "<import> requires a file attribute");
+        return;
+    }
+    
+    /* Relative paths are relative to the importing file, not to basedir */
+    char *resolved = resolve_variables(strdup(file), ctx->project);
+    char *path;
+    if (resolved[0] == '/') {
+        path = strdup(resolved);
+    } else {
+        char *copy = strdup(ctx->filename);
+        path = str_concat(dirname(copy), "/", resolved, NULL);
+        free(copy);
+    }
+    
+    char *real = realpath(path, NULL);
+    if (!real) {
+        if (!parse_boolean(get_attr(attrs, "optional"), false)) {
+            ctx->error = true;
+            snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                     "Cannot find %s imported from %s", path, ctx->filename);
+        }
+    } else if (!hashtable_lookup(ctx->imported, real)) {
+        hashtable_insert(ctx->imported, real, ctx->imported);
+        
+        size_t length;
+        char *contents = file_get_contents(real, &length);
+        parse_context_t child = {
+            .project = ctx->project,
+            .filename = real,
+            .state = PARSE_ROOT,
+            .import_depth = ctx->import_depth + 1,
+            .imported = ctx->imported
+        };
+        if (!contents || !parse_file(&child, contents, length)) {
+            ctx->error = true;
+            snprintf(ctx->error_msg, sizeof(ctx->error_msg), "%s",
+                     child.error_msg[0] ? child.error_msg : "Unable to read imported file");
+        }
+        free(contents);
+    }
+    
+    free(real);
+    free(path);
+}
+
+static xml_node_t *macro_node_create(const char *name, const char **attrs)
+{
+    xml_node_t *node = xml_node_new(name);
+    for (int i = 0; node && attrs[i]; i += 2) {
+        xml_node_add_attr(node, attrs[i], attrs[i + 1]);
+    }
+    return node;
+}
+
+/* A <macrodef> has been read in full: record it in the project */
+static void define_macro(parse_context_t *ctx)
+{
+    xml_node_t *macro = ctx->macro_root;
+    const char *name = xml_node_get_attr(macro, NAME);
+    
+    ctx->macro_root = NULL;
+    ctx->macro_node = NULL;
+    
+    if (!name) {
+        ctx->error = true;
+        snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                 "<macrodef> requires a name attribute");
+        xml_node_free(macro);
+        return;
+    }
+    
+    xml_node_t *old = hashtable_remove(ctx->project->macro_dict, name);
+    hashtable_insert(ctx->project->macro_dict, name, macro);
+    xml_node_free(old);
 }
 
 /* ========================================================================
@@ -611,19 +782,19 @@ static void handle_task_child_start(parse_context_t *ctx, const char *name, cons
                 } else if (task) {
                     /* Create implicit fileset for the task using srcdir attribute if present */
                     const char *srcdir = hashtable_lookup(task->attribute_dict, "srcdir");
+                    if (!srcdir) {
+                        srcdir = hashtable_lookup(task->attribute_dict, "basedir");
+                    }
                     const char *dir_attrs[] = {"dir", srcdir, NULL};
                     fileset_t *fileset = fileset_create(task->name, srcdir ? dir_attrs : NULL);
                     if (fileset) {
-                        /* Add default include pattern first */
-                        selector_t *include_sel = selector_alloc();
-                        if (include_sel) {
-                            include_sel->type = SELECTOR_INCLUDE;
-                            const char *pattern = xml_streq(task->name, "javac") ? 
-                                                  "**/*.java" : "**";
-                            hashtable_insert(include_sel->attribute_dict, 
-                                           strdup("name"), strdup(pattern));
-                            fileset_add_selector(fileset, include_sel);
-                        }
+                        /* The attributes apply alongside the nested element */
+                        fileset_add_patterns(fileset,
+                            hashtable_lookup(task->attribute_dict, "includes"),
+                            SELECTOR_INCLUDE);
+                        fileset_add_patterns(fileset,
+                            hashtable_lookup(task->attribute_dict, "excludes"),
+                            SELECTOR_EXCLUDE);
                         /* Then add the user's selector */
                         fileset_add_selector(fileset, selector);
                         task_add_fileset(task, fileset);
@@ -675,6 +846,27 @@ static void handle_task_child_start(parse_context_t *ctx, const char *name, cons
     
     /* Make this the current node */
     ctx->current_xml_node = node;
+}
+
+/* Run a task written outside any target; a failure stops the build */
+static void run_project_task(parse_context_t *ctx)
+{
+    target_t *holder = ctx->project_task;
+    
+    for (slist_t *l = holder->task_list; l && !ctx->error; l = slist_next(l)) {
+        task_t *task = l->data;
+        if (!task_invoke(task, ctx->project)) {
+            ctx->error = true;
+            snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                     "%s: project-level <%s> failed", ctx->filename, task->name);
+        }
+    }
+    
+    target_free(holder);
+    ctx->project_task = NULL;
+    ctx->current_target = NULL;
+    ctx->task_list_tail = NULL;
+    ctx->state = PARSE_PROJECT;
 }
 
 /* ========================================================================
@@ -731,9 +923,30 @@ static void XMLCALL start_element(void *user_data, const char *name, const char 
             push_state(ctx, PARSE_SKIP, NULL);
             ctx->skip_depth = 1;
         }
+        else if (xml_streq(name, "import")) {
+            handle_import_element(ctx, attrs);
+        }
+        else if (xml_streq(name, "macrodef")) {
+            ctx->macro_root = macro_node_create(name, attrs);
+            ctx->macro_node = ctx->macro_root;
+            push_state(ctx, PARSE_MACRO, NULL);
+        }
+        else if (task_exists(name, ctx->project)) {
+            /* A task outside any target: read it as if it were in one, and
+             * run it as soon as its element closes */
+            ctx->project_task = target_alloc(ctx->project);
+            if (ctx->project_task) {
+                ctx->current_target = ctx->project_task;
+                ctx->task_list_tail = NULL;
+                ctx->state = PARSE_TARGET;
+                handle_task_start(ctx, name, attrs);
+            }
+        }
         else {
-            /* Unknown top-level element - could be a taskdef, macrodef, etc. */
-            /* Skip for now */
+            /* Not supported (taskdef etc.): say so */
+            fprintf(stderr, "Warning: %s:%lu: ignoring unsupported top-level element <%s>\n",
+                    ctx->filename,
+                    (unsigned long)XML_GetCurrentLineNumber(ctx->parser), name);
             push_state(ctx, PARSE_SKIP, NULL);
             ctx->skip_depth = 1;
         }
@@ -836,6 +1049,16 @@ static void XMLCALL start_element(void *user_data, const char *name, const char 
     case PARSE_SKIP:
         ctx->skip_depth++;
         break;
+        
+    case PARSE_MACRO:
+        {
+            xml_node_t *node = macro_node_create(name, attrs);
+            if (node) {
+                xml_node_add_child(ctx->macro_node, node);
+                ctx->macro_node = node;
+            }
+        }
+        break;
     }
 
     free(normalized_name);
@@ -913,7 +1136,8 @@ static void XMLCALL end_element(void *user_data, const char *name)
                     
                     /* Create implicit fileset for javac/jar if none provided */
                     if (!task->fileset_list &&
-                        (xml_streq(task->name, "javac") || xml_streq(task->name, "jar"))) {
+                        (xml_streq(task->name, "javac") || xml_streq(task->name, "jar") ||
+                         xml_streq(task->name, "zip"))) {
                     const char *srcdir = hashtable_lookup(task->attribute_dict, "srcdir");
                     if (!srcdir) {
                         srcdir = hashtable_lookup(task->attribute_dict, "basedir");
@@ -922,59 +1146,12 @@ static void XMLCALL end_element(void *user_data, const char *name)
                             const char *attrs[] = {"dir", srcdir, NULL};
                             fileset_t *fileset = fileset_create(task->name, attrs);
                             if (fileset) {
-                                /* Check for includes attribute (overrides default pattern) */
-                                const char *includes = hashtable_lookup(task->attribute_dict, "includes");
-                                if (includes) {
-                                    /* Parse comma-separated includes patterns */
-                                    char *patterns = strdup(includes);
-                                    char *pattern = strtok(patterns, ",");
-                                    while (pattern) {
-                                        pattern = str_strip(pattern);
-                                        if (pattern[0]) {
-                                            selector_t *selector = selector_alloc();
-                                            if (selector) {
-                                                selector->type = SELECTOR_INCLUDE;
-                                                hashtable_insert(selector->attribute_dict, 
-                                                               strdup("name"), strdup(pattern));
-                                                fileset_add_selector(fileset, selector);
-                                            }
-                                        }
-                                        pattern = strtok(NULL, ",");
-                                    }
-                                    free(patterns);
-                                } else {
-                                    /* Add default include selector */
-                                    selector_t *selector = selector_alloc();
-                                    if (selector) {
-                                        selector->type = SELECTOR_INCLUDE;
-                                        const char *pattern = xml_streq(task->name, "javac") ? 
-                                                              "**/*.java" : "**";
-                                        hashtable_insert(selector->attribute_dict, 
-                                                       strdup("name"), strdup(pattern));
-                                        fileset_add_selector(fileset, selector);
-                                    }
-                                }
-                                
-                                /* Check for excludes attribute */
-                                const char *excludes = hashtable_lookup(task->attribute_dict, "excludes");
-                                if (excludes) {
-                                    char *patterns = strdup(excludes);
-                                    char *pattern = strtok(patterns, ",");
-                                    while (pattern) {
-                                        pattern = str_strip(pattern);
-                                        if (pattern[0]) {
-                                            selector_t *selector = selector_alloc();
-                                            if (selector) {
-                                                selector->type = SELECTOR_EXCLUDE;
-                                                hashtable_insert(selector->attribute_dict, 
-                                                               strdup("name"), strdup(pattern));
-                                                fileset_add_selector(fileset, selector);
-                                            }
-                                        }
-                                        pattern = strtok(NULL, ",");
-                                    }
-                                    free(patterns);
-                                }
+                                fileset_add_patterns(fileset,
+                                    hashtable_lookup(task->attribute_dict, "includes"),
+                                    SELECTOR_INCLUDE);
+                                fileset_add_patterns(fileset,
+                                    hashtable_lookup(task->attribute_dict, "excludes"),
+                                    SELECTOR_EXCLUDE);
                                 
                                 task_add_fileset(task, fileset);
                             }
@@ -1036,6 +1213,9 @@ static void XMLCALL end_element(void *user_data, const char *name)
             ctx->current_fileset = NULL;
             ctx->direct_child_parsing = false;
             pop_state(ctx);
+            if (ctx->project_task && ctx->current_target == ctx->project_task) {
+                run_project_task(ctx);
+            }
         } else if (!ctx->direct_child_parsing) {
             /* XML mode - move back to parent node */
             ctx->current_xml_node = ctx->current_xml_node->parent;
@@ -1167,6 +1347,15 @@ static void XMLCALL end_element(void *user_data, const char *name)
         }
         break;
         
+    case PARSE_MACRO:
+        if (ctx->macro_node == ctx->macro_root) {
+            pop_state(ctx);
+            define_macro(ctx);
+        } else {
+            ctx->macro_node = ctx->macro_node->parent;
+        }
+        break;
+        
     case PARSE_ROOT:
         /* Shouldn't happen */
         break;
@@ -1177,8 +1366,11 @@ static void XMLCALL char_data(void *user_data, const char *data, int len)
 {
     parse_context_t *ctx = user_data;
     
+    if (ctx->state == PARSE_MACRO) {
+        xml_node_append_text(ctx->macro_node, data, len);
+    }
     /* Handle task body text */
-    if (ctx->state == PARSE_TASK) {
+    else if (ctx->state == PARSE_TASK) {
         if (ctx->current_xml_node) {
             /* XML mode - add to XML node */
             xml_node_append_text(ctx->current_xml_node, data, len);
@@ -1197,6 +1389,224 @@ static void XMLCALL char_data(void *user_data, const char *data, int len)
     else if (ctx->text_buf) {
         string_append_len(ctx->text_buf, data, len);
     }
+}
+
+/* ========================================================================
+ * Parsing one file
+ * ======================================================================== */
+
+/* Read the XML of one buildfile (the main one or an imported one) */
+static bool parse_file(parse_context_t *ctx, const char *contents, size_t length)
+{
+    XML_Parser parser = XML_ParserCreateNS(NULL, XML_NS_SEP);
+    if (!parser) {
+        snprintf(ctx->error_msg, sizeof(ctx->error_msg), "Failed to create XML parser");
+        return false;
+    }
+    
+    ctx->parser = parser;
+    XML_SetUserData(parser, ctx);
+    XML_SetElementHandler(parser, start_element, end_element);
+    XML_SetCharacterDataHandler(parser, char_data);
+    
+    if (XML_Parse(parser, contents, length, XML_TRUE) == XML_STATUS_ERROR) {
+        ctx->error = true;
+        snprintf(ctx->error_msg, sizeof(ctx->error_msg), "%s:%lu: %s",
+                 ctx->filename,
+                 (unsigned long)XML_GetCurrentLineNumber(parser),
+                 XML_ErrorString(XML_GetErrorCode(parser)));
+    }
+    XML_ParserFree(parser);
+    
+    while (ctx->state_stack) {
+        pop_state(ctx);
+    }
+    free(ctx->project_name);
+    ctx->project_name = NULL;
+    
+    return !ctx->error;
+}
+
+/* ========================================================================
+ * Macro Expansion
+ * ======================================================================== */
+
+#define MACRO_MAX_DEPTH 256
+
+/* Look up a macro attribute value; names are case-insensitive, as in Ant */
+static const char *macro_value(xml_node_t *values, const char *name, size_t len)
+{
+    for (xml_attr_t *attr = values->attrs; attr; attr = attr->next) {
+        if (strlen(attr->name) == len && strncasecmp(attr->name, name, len) == 0) {
+            return attr->value;
+        }
+    }
+    return NULL;
+}
+
+/* Replace each @{name} that names a macro attribute */
+static char *macro_substitute(const char *text, xml_node_t *values)
+{
+    string_t *buf = string_new("");
+    
+    while (*text) {
+        if (text[0] == '@' && text[1] == '{') {
+            const char *end = strchr(text + 2, '}');
+            if (end) {
+                const char *value = macro_value(values, text + 2, end - text - 2);
+                if (value) {
+                    string_append(buf, value);
+                    text = end + 1;
+                    continue;
+                }
+            }
+        }
+        string_append_c(buf, *text++);
+    }
+    
+    return string_free(buf, false);
+}
+
+/* Feed one element of a macro body through the buildfile parser, so that the
+ * tasks in it are built exactly as if written out in a target */
+static void macro_replay(parse_context_t *ctx, xml_node_t *node, xml_node_t *values)
+{
+    size_t count = 0;
+    for (xml_attr_t *attr = node->attrs; attr; attr = attr->next) {
+        count++;
+    }
+    
+    char **attrs = calloc(count * 2 + 1, sizeof(char *));
+    if (!attrs) {
+        ctx->error = true;
+        return;
+    }
+    size_t i = 0;
+    for (xml_attr_t *attr = node->attrs; attr; attr = attr->next) {
+        attrs[i++] = attr->name;
+        attrs[i++] = macro_substitute(attr->value, values);
+    }
+    
+    start_element(ctx, node->name, (const char **)attrs);
+    
+    char *raw = xml_node_get_text(node);
+    if (raw && raw[0]) {
+        char *text = macro_substitute(raw, values);
+        char_data(ctx, text, strlen(text));
+        free(text);
+    }
+    free(raw);
+    
+    for (xml_node_t *child = node->children; child; child = child->next) {
+        macro_replay(ctx, child, values);
+    }
+    
+    end_element(ctx, node->name);
+    
+    for (i = 1; i < count * 2; i += 2) {
+        free(attrs[i]);
+    }
+    free(attrs);
+}
+
+/* Work out the value of each declared attribute for this invocation */
+static bool macro_bind(task_t *task, project_t *project, xml_node_t *macro,
+                       xml_node_t *values, xml_node_t **body)
+{
+    char message[256];
+    
+    for (xml_node_t *child = macro->children; child; child = child->next) {
+        if (xml_streq(child->name, SEQUENTIAL)) {
+            *body = child;
+        } else if (xml_streq(child->name, "attribute")) {
+            const char *name = xml_node_get_attr(child, NAME);
+            if (!name) {
+                task_log(task, LOG_ERROR, "macro <attribute> requires a name");
+                return false;
+            }
+            
+            const char *value = NULL;
+            for (slist_t *l = task->attribute_list; l; l = slist_next(l)) {
+                if (strcasecmp(l->data, name) == 0) {
+                    value = hashtable_lookup(task->attribute_dict, l->data);
+                }
+            }
+            
+            char *bound;
+            if (value) {
+                bound = strdup(value);
+            } else {
+                const char *fallback = xml_node_get_attr(child, DEFAULT);
+                if (!fallback) {
+                    snprintf(message, sizeof(message),
+                             "required attribute '%s' is missing", name);
+                    task_log(task, LOG_ERROR, message);
+                    return false;
+                }
+                /* A default may refer to an earlier attribute */
+                bound = macro_substitute(fallback, values);
+            }
+            bound = resolve_variables(bound, project);
+            xml_node_add_attr(values, name, bound);
+            free(bound);
+        } else if (xml_streq(child->name, "element") || xml_streq(child->name, "text")) {
+            snprintf(message, sizeof(message),
+                     "macrodef <%s> is not supported", child->name);
+            task_log(task, LOG_ERROR, message);
+            return false;
+        }
+    }
+    
+    for (slist_t *l = task->attribute_list; l; l = slist_next(l)) {
+        if (!macro_value(values, l->data, strlen(l->data))) {
+            snprintf(message, sizeof(message), "unsupported attribute '%s'",
+                     (const char *)l->data);
+            task_log(task, LOG_ERROR, message);
+            return false;
+        }
+    }
+    
+    return true;
+}
+
+bool macro_invoke(task_t *task, project_t *project, xml_node_t *macro)
+{
+    static int depth = 0;
+    
+    xml_node_t *values = xml_node_new(task->name);
+    xml_node_t *body = NULL;
+    if (!values || !macro_bind(task, project, macro, values, &body)) {
+        xml_node_free(values);
+        return false;
+    }
+    
+    target_t *expansion = target_alloc(project);
+    if (!expansion || depth >= MACRO_MAX_DEPTH) {
+        task_log(task, LOG_ERROR, "unable to expand macro (nested too deeply?)");
+        target_free(expansion);
+        xml_node_free(values);
+        return false;
+    }
+    
+    parse_context_t ctx = {
+        .project = project,
+        .state = PARSE_TARGET,
+        .current_target = expansion
+    };
+    for (xml_node_t *child = body ? body->children : NULL; child; child = child->next) {
+        macro_replay(&ctx, child, values);
+    }
+    
+    bool result = !ctx.error;
+    depth++;
+    for (slist_t *l = expansion->task_list; result && l; l = slist_next(l)) {
+        result = task_invoke(l->data, project);
+    }
+    depth--;
+    
+    target_free(expansion);
+    xml_node_free(values);
+    return result;
 }
 
 /* ========================================================================
@@ -1272,52 +1682,6 @@ project_t *parse_project(const char *filename, slist_t *cmd_props)
         props_ptr = slist_next(props_ptr);
     }
     
-    /* Set up parse context */
-    parse_context_t ctx = {
-        .project = project,
-        .filename = strdup(filename),
-        .state = PARSE_ROOT,
-        .skip_depth = 0,
-        .current_target = NULL,
-        .current_task = NULL,
-        .current_path = NULL,
-        .current_fileset = NULL,
-        .current_selector = NULL,
-        .selector_stack = NULL,
-        .selector_id = NULL,
-        .fileset_stack = NULL,
-        .fileset_id = NULL,
-        .fileset_depth = 0,
-        .path_stack = NULL,
-        .path_id = NULL,
-        .current_path_list = NULL,
-        .path_depth = 0,
-        .current_xml_node = NULL,
-        .xml_node_depth = 0,
-        .direct_child_parsing = false,
-        .state_stack = NULL,
-        .target_list_tail = NULL,
-        .task_list_tail = NULL,
-        .fileset_list_tail = NULL,
-        .selector_list_tail = NULL,
-        .path_list_tail = NULL,
-        .text_buf = NULL,
-        .error = false
-    };
-    
-    /* Create parser */
-    XML_Parser parser = XML_ParserCreateNS(NULL, XML_NS_SEP);
-    if (!parser) {
-        free(contents);
-        free(ctx.filename);
-        project_free(project);
-        return NULL;
-    }
-    
-    XML_SetUserData(parser, &ctx);
-    XML_SetElementHandler(parser, start_element, end_element);
-    XML_SetCharacterDataHandler(parser, char_data);
-    
     /* Do a first pass to get basedir from project element */
     /* We need basedir set before parsing properties that might reference it */
     {
@@ -1376,6 +1740,11 @@ project_t *parse_project(const char *filename, slist_t *cmd_props)
         project->base_dir = strdup(resolved_basedir);
         
         /* Set standard built-in properties */
+        hashtable_insert(project->property_dict, "path.separator",
+                         strdup(PATH_SEPARATOR_S));
+        hashtable_insert(project->property_dict, "file.separator",
+                         strdup(DIR_SEPARATOR_S));
+        
         char *home = getenv("HOME");
         if (home) {
             hashtable_insert(project->property_dict, strdup("user.home"), strdup(home));
@@ -1394,24 +1763,28 @@ project_t *parse_project(const char *filename, slist_t *cmd_props)
         free(filename_copy);
     }
     
-    /* Parse */
-    if (XML_Parse(parser, contents, length, XML_TRUE) == XML_STATUS_ERROR) {
-        fprintf(stderr, "XML parse error at line %lu: %s\n",
-                XML_GetCurrentLineNumber(parser),
-                XML_ErrorString(XML_GetErrorCode(parser)));
-        XML_ParserFree(parser);
-        free(contents);
-        free(ctx.filename);
-        project_free(project);
-        return NULL;
+    /* ant.file, like basedir, must be set before the file is read */
+    char *real_file = realpath(filename, NULL);
+    hashtable_t *imported = hashtable_new();
+    if (real_file) {
+        hashtable_insert(imported, real_file, imported);
+        if (!hashtable_lookup(project->property_dict, "ant.file")) {
+            hashtable_insert(project->property_dict, "ant.file", strdup(real_file));
+        }
+        free(real_file);
     }
     
-    XML_ParserFree(parser);
+    parse_context_t ctx = {
+        .project = project,
+        .filename = (char *)filename,
+        .state = PARSE_ROOT,
+        .imported = imported
+    };
+    bool parsed = parse_file(&ctx, contents, length);
+    hashtable_free(imported);
     free(contents);
-    free(ctx.filename);
     
-    /* Check for parse errors */
-    if (ctx.error) {
+    if (!parsed) {
         fprintf(stderr, "Parse error: %s\n", ctx.error_msg);
         project_free(project);
         return NULL;
@@ -1438,14 +1811,6 @@ project_t *parse_project(const char *filename, slist_t *cmd_props)
             deps = slist_next(deps);
         }
         target_list = slist_next(target_list);
-    }
-    
-    /* Clean up state stack */
-    while (ctx.state_stack) {
-        state_entry_t *entry = ctx.state_stack;
-        ctx.state_stack = entry->next;
-        free(entry->data);
-        free(entry);
     }
     
     if (parse_profile_enabled) {

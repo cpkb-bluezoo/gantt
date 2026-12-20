@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<project name="copy-layout-test" default="all">
+    <target name="all">
+        <!-- files keep their place relative to the fileset, not to basedir -->
+        <copy todir="build/copied">
+            <fileset dir="src"/>
+        </copy>
+        <copy todir="build/two">
+            <fileset dir="src/a"/>
+            <fileset dir="src" includes="top.txt"/>
+        </copy>
+        <copy todir="build/flat" flatten="true">
+            <fileset dir="src"/>
+        </copy>
+        <copy todir="build/staging">
+            <fileset dir="src"/>
+        </copy>
+        <move todir="build/moved">
+            <fileset dir="build/staging"/>
+        </move>
+    </target>
+</project>

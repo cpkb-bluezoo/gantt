@@ -57,7 +57,7 @@ fileset_t *fileset_alloc(void)
     fileset->name = NULL;
     fileset->dir = NULL;
     fileset->refid = NULL;
-    fileset->default_excludes = false;
+    fileset->default_excludes = true;
     fileset->case_sensitive = false;
     fileset->follow_symlinks = false;
     fileset->selector_list = NULL;
@@ -84,6 +84,32 @@ void fileset_free(fileset_t *fileset)
     slist_free(fileset->selector_list);
     
     free(fileset);
+}
+
+/**
+ * Add one include or exclude selector for each pattern in a comma or space
+ * separated list, as given in an includes or excludes attribute.
+ */
+void fileset_add_patterns(fileset_t *fileset, const char *list, unsigned int type)
+{
+    if (!fileset || !list) {
+        return;
+    }
+    
+    while (*list) {
+        size_t length = strcspn(list, ", \t\r\n");
+        if (length) {
+            selector_t *selector = selector_alloc();
+            if (selector) {
+                selector->type = type;
+                hashtable_insert(selector->attribute_dict, NAME, strndup(list, length));
+                fileset_add_selector(fileset, selector);
+            }
+            list += length;
+        } else {
+            list++;
+        }
+    }
 }
 
 /**
@@ -122,25 +148,9 @@ fileset_t *fileset_create(const char *name, const char **attrs)
             fileset->follow_symlinks = (strcmp(attr_value, "yes") == 0 ||
                                         strcmp(attr_value, "true") == 0);
         } else if (strcmp(attr_name, "includes") == 0) {
-            /* Convert includes attribute to selector */
-            selector_t *selector = selector_alloc();
-            if (selector) {
-                selector->type = SELECTOR_INCLUDE;
-                hashtable_insert(selector->attribute_dict, strdup("name"), strdup(attr_value));
-                fileset->selector_list = slist_new(selector);
-            }
+            fileset_add_patterns(fileset, attr_value, SELECTOR_INCLUDE);
         } else if (strcmp(attr_name, "excludes") == 0) {
-            /* Convert excludes attribute to selector */
-            selector_t *selector = selector_alloc();
-            if (selector) {
-                selector->type = SELECTOR_EXCLUDE;
-                hashtable_insert(selector->attribute_dict, strdup("name"), strdup(attr_value));
-                if (fileset->selector_list) {
-                    slist_append(slist_last(fileset->selector_list), selector);
-                } else {
-                    fileset->selector_list = slist_new(selector);
-                }
-            }
+            fileset_add_patterns(fileset, attr_value, SELECTOR_EXCLUDE);
         }
     }
     
@@ -362,6 +372,26 @@ bool resolve_fileset(fileset_t *fileset, slist_t *acc, project_t *project)
     return ret;
 }
 
+/* Ant's default excludes: version control, editor and system files, all of
+ * which are recognised by the name of the file or directory alone */
+static bool is_default_excluded(const char *name)
+{
+    static const char *const patterns[] = {
+        "*~", "#*#", ".#*", "%*%", "._*",
+        "CVS", ".cvsignore", "SCCS", "vssver.scc", ".svn",
+        ".git", ".gitattributes", ".gitignore", ".gitmodules",
+        ".hg", ".hgignore", ".hgsub", ".hgsubstate", ".hgtags",
+        ".bzr", ".bzrignore", ".DS_Store"
+    };
+    
+    for (size_t i = 0; i < sizeof(patterns) / sizeof(*patterns); i++) {
+        if (fnmatch(patterns[i], name, 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool add_files(const char *dirname, slist_t *acc, fileset_t *fileset,
                project_t *project)
 {
@@ -399,6 +429,10 @@ bool add_files(const char *dirname, slist_t *acc, fileset_t *fileset,
             continue;
         }
         
+        if (fileset->default_excludes && is_default_excluded(entry->d_name)) {
+            continue;
+        }
+        
         if (profile_enabled) {
             start_time = get_time_ms();
         }
@@ -421,8 +455,16 @@ bool add_files(const char *dirname, slist_t *acc, fileset_t *fileset,
                 match_start = get_time_ms();
             }
             
-            /* Apply each selector - includes first, then excludes */
-            file_match = false;
+            /* Apply each selector - includes first, then excludes. As in
+             * Ant, a set with no include patterns includes everything. */
+            file_match = true;
+            for (sel_ptr = fileset->selector_list; sel_ptr; sel_ptr = slist_next(sel_ptr)) {
+                selector = sel_ptr->data;
+                if (selector->type == SELECTOR_INCLUDE) {
+                    file_match = false;
+                    break;
+                }
+            }
             sel_ptr = fileset->selector_list;
             
             /* First pass: check includes */

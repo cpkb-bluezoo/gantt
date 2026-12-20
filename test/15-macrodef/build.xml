@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<project name="macrodef-test" default="all">
+    <property name="default.suffix" value="."/>
+    <property name="prop" value="resolved"/>
+    <import file="macros.xml"/>
+
+    <macrodef name="pick">
+        <attribute name="todir"/>
+        <attribute name="pattern"/>
+        <sequential>
+            <mkdir dir="@{todir}"/>
+            <copy todir="@{todir}">
+                <fileset dir="src">
+                    <include name="@{pattern}"/>
+                </fileset>
+            </copy>
+            <note text="picked @{pattern}" suffix="!"/>
+        </sequential>
+    </macrodef>
+
+    <target name="all">
+        <mkdir dir="build"/>
+        <note text="one"/>
+        <note text="${prop}" suffix="?"/>
+        <pick todir="build/txt" pattern="*.txt"/>
+        <pick todir="build/dat" pattern="*.dat"/>
+        <sequential>
+            <note text="in-sequential"/>
+        </sequential>
+    </target>
+
+    <target name="missing-attribute">
+        <note/>
+    </target>
+
+    <target name="unknown-attribute">
+        <note text="x" bogus="y"/>
+    </target>
+</project>

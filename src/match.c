@@ -20,178 +20,61 @@
 
 #include "gantt.h"
 
+/* Match path segments against pattern segments, where "**" stands for any
+ * number of segments, including none */
+static bool match_segments(dlist_t *pattern, dlist_t *string, bool case_sensitive)
+{
+    while (pattern && strcmp(pattern->data, "**") != 0) {
+        if (!string || !match(pattern->data, string->data, case_sensitive)) {
+            return false;
+        }
+        pattern = dlist_next(pattern);
+        string = dlist_next(string);
+    }
+    
+    if (!pattern) {
+        return !string;
+    }
+    
+    while (pattern && strcmp(pattern->data, "**") == 0) {
+        pattern = dlist_next(pattern);
+    }
+    if (!pattern) {
+        return true;
+    }
+    
+    for (; string; string = dlist_next(string)) {
+        if (match_segments(pattern, string, case_sensitive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Match the specified input path string against the pattern.
  */
 bool match_path(const char *pattern, const char *string, bool case_sensitive)
 {
-    dlist_t *pat_list;
-    dlist_t *str_list;
-    dlist_t *pat_ptr;
-    dlist_t *str_ptr;
-    dlist_t *pat_end;
-    dlist_t *str_end;
-    string_t *pat_tmp;
-    string_t *str_tmp;
-    bool result = true;
-    char *modified_pattern = NULL;
-    size_t pattern_len;
-    
     assert(pattern);
     
     if (!string) {
         return (strcmp(pattern, "**") == 0 || strcmp(pattern, "*") == 0);
     }
     
-    /* Handle patterns ending with "/" - in Ant this means "all files in dir" */
-    pattern_len = strlen(pattern);
-    if (pattern_len > 0 && pattern[pattern_len - 1] == '/') {
-        /* Append ** to make it match all files in the directory */
-        modified_pattern = malloc(pattern_len + 3);
-        memcpy(modified_pattern, pattern, pattern_len);
-        modified_pattern[pattern_len] = '*';
-        modified_pattern[pattern_len + 1] = '*';
-        modified_pattern[pattern_len + 2] = '\0';
-        pattern = modified_pattern;
-    }
+    /* A pattern ending with "/" means everything in that directory */
+    size_t length = strlen(pattern);
+    char *expanded = length && pattern[length - 1] == '/'
+        ? str_concat(pattern, "**", NULL) : NULL;
     
-    pat_ptr = pat_list = path_as_list(pattern);
-    str_ptr = str_list = path_as_list(string);
+    dlist_t *pattern_list = path_as_list(expanded ? expanded : pattern);
+    dlist_t *string_list = path_as_list(string);
+    bool result = match_segments(pattern_list, string_list, case_sensitive);
     
-    if (modified_pattern) {
-        free(modified_pattern);
-    }
-    
-    /* Match list elements directly up to first "**" */
-    while (pat_ptr && str_ptr) {
-        assert(pat_ptr->data);
-        assert(str_ptr->data);
-        
-        if (strcmp(pat_ptr->data, "**") == 0) {
-            break;
-        }
-        
-        if (!match(pat_ptr->data, str_ptr->data, case_sensitive)) {
-            dlist_free_full(pat_list, free);
-            dlist_free_full(str_list, free);
-            return false;
-        }
-        
-        pat_ptr = dlist_next(pat_ptr);
-        str_ptr = dlist_next(str_ptr);
-    }
-    
-    /* End of input? */
-    if (!str_ptr) {
-        while (pat_ptr) {
-            if (strcmp(pat_ptr->data, "**") != 0) {
-                dlist_free_full(pat_list, free);
-                dlist_free_full(str_list, free);
-                return false;
-            }
-            pat_ptr = dlist_next(pat_ptr);
-        }
-        dlist_free_full(pat_list, free);
-        dlist_free_full(str_list, free);
-        return true;
-    } else if (!pat_ptr) {
-        /* End of pattern with input remaining */
-        dlist_free_full(pat_list, free);
-        dlist_free_full(str_list, free);
-        return false;
-    }
-    
-    /* Match elements directly backwards to last "**" */
-    pat_end = dlist_last(pat_list);
-    str_end = dlist_last(str_list);
-    
-    while (pat_end != pat_ptr && str_end != str_ptr) {
-        if (strcmp(pat_end->data, "**") == 0) {
-            break;
-        }
-        
-        if (!match(pat_end->data, str_end->data, case_sensitive)) {
-            dlist_free_full(pat_list, free);
-            dlist_free_full(str_list, free);
-            return false;
-        }
-        
-        pat_end = dlist_prev(pat_end);
-        str_end = dlist_prev(str_end);
-    }
-    
-    /* End of input? */
-    if (str_end == str_ptr) {
-        if (pat_ptr != pat_end) {
-            if (strcmp(pat_ptr->data, "**") != 0) {
-                dlist_free_full(pat_list, free);
-                dlist_free_full(str_list, free);
-                return false;
-            }
-        }
-        while (pat_ptr != pat_end) {
-            pat_ptr = dlist_next(pat_ptr);
-            if (strcmp(pat_ptr->data, "**") != 0) {
-                dlist_free_full(pat_list, free);
-                dlist_free_full(str_list, free);
-                return false;
-            }
-        }
-        dlist_free_full(pat_list, free);
-        dlist_free_full(str_list, free);
-        return true;
-    }
-    
-    if (pat_ptr != pat_end) {
-        /* Construct strings to match */
-        pat_tmp = string_new(pat_ptr->data);
-        str_tmp = string_new(str_ptr->data);
-        
-        pat_ptr = dlist_next(pat_ptr);
-        str_ptr = dlist_next(str_ptr);
-        
-        while (pat_ptr != pat_end) {
-            string_append_c(pat_tmp, PATH_SEPARATOR);
-            if (strcmp(pat_ptr->data, "**") == 0) {
-                string_append(pat_tmp, "*");  /* Convert "**" to "*" */
-            } else {
-                string_append(pat_tmp, pat_ptr->data);
-            }
-            pat_ptr = dlist_next(pat_ptr);
-        }
-        
-        while (str_ptr != str_end) {
-            string_append_c(str_tmp, PATH_SEPARATOR);
-            string_append(str_tmp, str_ptr->data);
-            str_ptr = dlist_next(str_ptr);
-        }
-        
-        if (!match(pat_tmp->str, str_tmp->str, case_sensitive)) {
-            result = false;
-        }
-        
-        string_free(pat_tmp, true);
-        string_free(str_tmp, true);
-        
-        if (!result) {
-            dlist_free_full(pat_list, free);
-            dlist_free_full(str_list, free);
-            return false;
-        }
-    }
-    
-    while (pat_ptr != pat_end) {
-        if (strcmp(pat_ptr->data, "**") != 0) {
-            dlist_free_full(pat_list, free);
-            dlist_free_full(str_list, free);
-            return false;
-        }
-        pat_ptr = dlist_next(pat_ptr);
-    }
-    
-    dlist_free_full(pat_list, free);
-    dlist_free_full(str_list, free);
-    return true;
+    dlist_free_full(pattern_list, free);
+    dlist_free_full(string_list, free);
+    free(expanded);
+    return result;
 }
 
 /**

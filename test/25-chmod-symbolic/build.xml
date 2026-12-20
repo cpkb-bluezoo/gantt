@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<project name="chmod-symbolic-test" default="all">
+    <target name="all">
+        <mkdir dir="build/tree/sub"/>
+        <touch file="build/a"/>
+        <chmod file="build/a" perm="600"/>
+        <chmod file="build/a" perm="ugo+rx"/>
+        <touch file="build/b"/>
+        <chmod file="build/b" perm="644"/>
+        <chmod file="build/b" perm="u+x,go-r"/>
+        <touch file="build/c"/>
+        <chmod file="build/c" perm="755"/>
+        <chmod file="build/c" perm="a=r"/>
+        <touch file="build/d"/>
+        <chmod file="build/d" perm="640"/>
+        <chmod file="build/d" perm="o=u"/>
+        <touch file="build/e"/>
+        <chmod file="build/e" perm="644"/>
+        <chmod file="build/e" perm="+X"/>
+        <touch file="build/f"/>
+        <chmod file="build/f" perm="744"/>
+        <chmod file="build/f" perm="a+X"/>
+        <touch file="build/g"/>
+        <chmod file="build/g" perm="777"/>
+        <chmod file="build/g" perm="go=,u-x"/>
+        <touch file="build/h"/>
+        <chmod file="build/h" perm="600"/>
+        <chmod file="build/h" perm="u=rwx,g=rx,o+r"/>
+        <touch file="build/i"/>
+        <chmod file="build/i" perm="777"/>
+        <chmod file="build/i" perm="000"/>
+        <touch file="build/j"/>
+        <chmod file="build/j" perm="600"/>
+        <chmod file="build/j" perm="750"/>
+        <touch file="build/tree/sub/x"/>
+        <chmod file="build/tree/sub/x" perm="600"/>
+        <chmod perm="g+r">
+            <fileset dir="build/tree"/>
+        </chmod>
+    </target>
+
+    <target name="invalid">
+        <chmod file="build/a" perm="u+q"/>
+    </target>
+</project>

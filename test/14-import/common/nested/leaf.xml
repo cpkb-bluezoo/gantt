@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<project name="leaf">
+    <property name="from.nested" value="yes"/>
+    <target name="from-nested">
+        <echo file="build/log.txt" append="true">nested;</echo>
+    </target>
+</project>

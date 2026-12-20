@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<project name="javac-sources-test" default="all">
+    <target name="all">
+        <mkdir dir="build/included"/>
+        <mkdir dir="build/excluded"/>
+        <mkdir dir="build/both"/>
+        <mkdir dir="build/added"/>
+        <javac srcdir="src" destdir="build/added" includes="p/A.java" includeantruntime="false"/>
+        <!-- has no class yet, so is compiled although A.class is newer -->
+        <javac srcdir="src" destdir="build/added" includes="p/Later.java" includeantruntime="false"/>
+        <!-- a pattern may match resources too: only .java files are sources -->
+        <javac srcdir="src" destdir="build/included" includeantruntime="false">
+            <include name="p/A*"/>
+        </javac>
+        <!-- matches no sources at all -->
+        <javac srcdir="src" destdir="build/included" includeantruntime="false">
+            <include name="**/*.properties"/>
+        </javac>
+        <!-- exclusions alone apply to every source -->
+        <javac srcdir="src" destdir="build/excluded" includeantruntime="false">
+            <exclude name="q/**"/>
+            <exclude name="p/Later.java"/>
+        </javac>
+        <!-- the includes attribute still applies beside a nested exclude -->
+        <javac srcdir="src" destdir="build/both" includes="p/A.java,q/**" includeantruntime="false">
+            <exclude name="q/**"/>
+        </javac>
+        <copy todir="build/copied">
+            <fileset dir="src">
+                <exclude name="**/*.java"/>
+            </fileset>
+        </copy>
+    </target>
+
+    <!-- an empty sourcepath stops javac finding y.Used by itself -->
+    <target name="empty-sourcepath">
+        <mkdir dir="build/isolated"/>
+        <javac srcdir="isolated" destdir="build/isolated" sourcepath="" includes="x/**"
+               includeantruntime="false"/>
+    </target>
+</project>

@@ -20,13 +20,20 @@
 
 #include "gantt.h"
 
+/* A file to be added, named relative to dir */
+typedef struct jar_entry {
+    char *dir;
+    char *name;
+    struct jar_entry *next;
+} jar_entry_t;
+
 /**
  * Generate a temporary manifest file from nested manifest attributes.
  * 
  * @param manifest_list  List of "Name: Value" strings
  * @return               Path to temp file (caller must free and unlink), or NULL
  */
-static char *generate_temp_manifest(slist_t *manifest_list)
+static char *generate_temp_manifest(slist_t *manifest_list, project_t *project)
 {
     char *temp_path;
     FILE *fp;
@@ -55,7 +62,9 @@ static char *generate_temp_manifest(slist_t *manifest_list)
     while (manifest_list) {
         char *entry = manifest_list->data;
         if (entry) {
-            fprintf(fp, "%s\n", entry);
+            char *line = resolve_variables(strdup(entry), project);
+            fprintf(fp, "%s\n", line);
+            free(line);
         }
         manifest_list = slist_next(manifest_list);
     }
@@ -161,7 +170,7 @@ bool jar_invoke(task_t *task, project_t *project)
         string_append(options, "m");
     } else if (manifest_list) {
         /* Generate temp manifest from nested <manifest> element */
-        temp_manifest = generate_temp_manifest(manifest_list);
+        temp_manifest = generate_temp_manifest(manifest_list, project);
         if (temp_manifest) {
             manifest = temp_manifest;
             string_append(options, "m");
@@ -257,20 +266,25 @@ bool jar_invoke(task_t *task, project_t *project)
         arg_ptr = slist_append(arg_ptr, strdup(destfile));
     }
     
-    /* Collect files from filesets */
+    /* Collect files from filesets. The jar tool refuses a name given twice:
+     * keep the later file, which is what readers of an Ant archive with both
+     * would see, or the first when preserving. */
+    jar_entry_t *entries = NULL;
+    jar_entry_t *entries_tail = NULL;
+    hashtable_t *names = hashtable_new();
+    bool preserve = duplicate && strcasecmp(duplicate, "preserve") == 0;
+    bool fail_duplicates = duplicate && strcasecmp(duplicate, "fail") == 0;
+    bool collected = true;
     file_count = 0;
-    fileset_ptr = task->fileset_list;
-    while (fileset_ptr) {
+    for (fileset_ptr = task->fileset_list; fileset_ptr && collected;
+         fileset_ptr = slist_next(fileset_ptr)) {
         fileset = fileset_ptr->data;
         file_list = slist_new(NULL);  /* Dummy head */
         
         if (!resolve_fileset(fileset, file_list, project)) {
             slist_free(file_list);
-            slist_free(arg_list);
-            free(executable);
-            free(dir);
-            free(destfile);
-            return !failonerror;
+            collected = false;
+            break;
         }
         
         /* Resolve fileset directory to absolute path (same as resolve_fileset does) */
@@ -278,8 +292,7 @@ bool jar_invoke(task_t *task, project_t *project)
         fileset_dir = expand_location(project, fileset_dir);
         len = strlen(fileset_dir);
         
-        file_ptr = slist_next(file_list);
-        while (file_ptr) {
+        for (file_ptr = slist_next(file_list); file_ptr; file_ptr = slist_next(file_ptr)) {
             value = file_ptr->data;
             
             /* Strip fileset dir from start of file path */
@@ -291,18 +304,57 @@ bool jar_invoke(task_t *task, project_t *project)
             /* Skip directories if filesonly is set */
             char *rel_path = value + skip;
             if (filesonly && file_is_directory(value)) {
-                file_ptr = slist_next(file_ptr);
                 continue;
             }
             
-            arg_ptr = slist_append(arg_ptr, strdup(rel_path));
+            jar_entry_t *entry = hashtable_lookup(names, rel_path);
+            if (entry) {
+                if (fail_duplicates) {
+                    snprintf(message, sizeof(message), "duplicate entry: %s", rel_path);
+                    task_log(task, LOG_ERROR, message);
+                    collected = false;
+                    break;
+                }
+                if (!preserve) {
+                    free(entry->dir);
+                    entry->dir = strdup(fileset_dir);
+                }
+                continue;
+            }
+            
+            entry = calloc(1, sizeof(jar_entry_t));
+            entry->dir = strdup(fileset_dir);
+            entry->name = strdup(rel_path);
+            hashtable_insert(names, rel_path, entry);
+            if (entries_tail) {
+                entries_tail->next = entry;
+            } else {
+                entries = entry;
+            }
+            entries_tail = entry;
             file_count++;
-            file_ptr = slist_next(file_ptr);
         }
         free(fileset_dir);
-        
         slist_free(file_list);
-        fileset_ptr = slist_next(fileset_ptr);
+    }
+    hashtable_free(names);
+    
+    /* Each name is found relative to its own directory */
+    while (entries) {
+        jar_entry_t *entry = entries;
+        entries = entry->next;
+        arg_ptr = slist_append(arg_ptr, strdup("-C"));
+        arg_ptr = slist_append(arg_ptr, entry->dir);
+        arg_ptr = slist_append(arg_ptr, entry->name);
+        free(entry);
+    }
+    
+    if (!collected) {
+        slist_free(arg_list);
+        free(executable);
+        free(dir);
+        free(destfile);
+        return !failonerror;
     }
     
     /* Handle whenmanifestonly */
@@ -332,12 +384,6 @@ bool jar_invoke(task_t *task, project_t *project)
             free(destfile);
             return true;
         }
-    }
-    
-    /* Handle duplicate policy */
-    if (duplicate && strcasecmp(duplicate, "fail") == 0) {
-        /* Would need to track duplicates - for now just warn */
-        /* Full implementation would require preprocessing the file list */
     }
     
     /* Copy arg_list into argv */

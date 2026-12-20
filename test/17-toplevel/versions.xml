@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<project>
+    <properties>
+        <lib.version>1.2.3</lib.version>
+        <other.lib.version>4.5</other.lib.version>
+        <last>z</last>
+    </properties>
+</project>

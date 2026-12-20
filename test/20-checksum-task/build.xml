@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<project name="checksum-task-test" default="all">
+    <target name="all">
+        <mkdir dir="build"/>
+        <copy todir="build">
+            <fileset dir="data"/>
+        </copy>
+        <!-- MD5 is the default, written to a file beside the source -->
+        <checksum file="build/abc.txt"/>
+        <checksum file="build/abc.txt" algorithm="SHA-256" property="sha256"/>
+        <checksum file="build/abc.txt" algorithm="SHA" property="sha1"/>
+        <checksum file="build/abc.txt" algorithm="SHA-1" fileext=".digest" todir="build/sums"/>
+        <checksum algorithm="SHA-256">
+            <fileset dir="build" includes="*.txt"/>
+        </checksum>
+        <!-- compare with a given value, then with the file written above -->
+        <checksum file="build/abc.txt" property="900150983cd24fb0d6963f7d28e17f72"
+                  verifyproperty="given.ok"/>
+        <checksum file="build/abc.txt" property="0000" verifyproperty="given.bad"/>
+        <checksum file="build/abc.txt" verifyproperty="file.ok"/>
+        <echo file="build/log.txt">${sha256} ${sha1} ${given.ok} ${given.bad} ${file.ok}</echo>
+    </target>
+
+    <target name="missing">
+        <checksum file="build/no-such-file"/>
+    </target>
+
+    <target name="unsupported">
+        <checksum file="data/abc.txt" totalproperty="total"/>
+    </target>
+</project>

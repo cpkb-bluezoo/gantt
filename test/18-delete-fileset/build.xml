@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<project name="delete-fileset-test" default="all">
+    <target name="all">
+        <mkdir dir="build/tree/sub"/>
+        <touch file="build/tree/sub/a.class"/>
+        <touch file="build/tree/keep.txt"/>
+        <delete>
+            <fileset dir="build/tree" includes="**/*.class"/>
+        </delete>
+        <!-- nothing left to match: not an error -->
+        <delete>
+            <fileset dir="build/tree" includes="**/*.class"/>
+        </delete>
+    </target>
+</project>

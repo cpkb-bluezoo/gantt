@@ -41,6 +41,7 @@ project_t *project_alloc(void)
     project->path_dict = hashtable_new();
     project->fileset_dict = hashtable_new();
     project->selector_dict = hashtable_new();
+    project->macro_dict = hashtable_new();
     
     return project;
 }
@@ -73,6 +74,7 @@ void project_free(project_t *project)
     hashtable_free(project->path_dict);
     hashtable_free(project->fileset_dict);
     hashtable_free(project->selector_dict);
+    hashtable_free_full(project->macro_dict, (void (*)(void *))xml_node_free);
     
     free(project);
 }
