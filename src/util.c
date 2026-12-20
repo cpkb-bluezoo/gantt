@@ -22,6 +22,8 @@
 
 #include "util.h"
 #include <errno.h>
+#include <poll.h>
+#include <signal.h>
 #include <time.h>
 
 /* ========================================================================
@@ -1447,26 +1449,71 @@ static char **merge_environment(char **custom_envp)
 }
 
 /**
- * Read all data from a file descriptor into a dynamically allocated string.
- * 
- * @param fd  The file descriptor to read from
- * @return    A newly allocated string with the data, or NULL on failure
+ * Feed a child's stdin and collect its stdout and stderr, all at once. A pipe
+ * holds little, so finishing one before looking at another would leave the
+ * child and us each waiting for the other.
+ *
+ * in_fd is closed when the input is written (-1 if there is none); the caller
+ * closes the other two.
  */
-static char *read_all_fd(int fd)
+static void exchange_with_child(int in_fd, const char *input, size_t input_len,
+                                int out_fd, int err_fd, spawn_result_t *result)
 {
-    string_t *buf = string_new(NULL);
-    if (!buf) {
-        return NULL;
+    struct pollfd fds[3] = {
+        { .fd = out_fd, .events = POLLIN },
+        { .fd = err_fd, .events = POLLIN },
+        { .fd = in_fd,  .events = POLLOUT }
+    };
+    string_t *buffers[2] = { string_new(NULL), string_new(NULL) };
+    void (*old_handler)(int) = SIG_DFL;
+    
+    if (in_fd >= 0) {
+        /* A child may exit without reading everything */
+        old_handler = signal(SIGPIPE, SIG_IGN);
+        fcntl(in_fd, F_SETFL, fcntl(in_fd, F_GETFL) | O_NONBLOCK);
     }
     
-    char tmp[4096];
-    ssize_t n;
-    
-    while ((n = read(fd, tmp, sizeof(tmp))) > 0) {
-        string_append_len(buf, tmp, n);
+    while (fds[0].fd >= 0 || fds[1].fd >= 0 || fds[2].fd >= 0) {
+        if (poll(fds, 3, -1) < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        for (int i = 0; i < 2; i++) {
+            if (fds[i].fd < 0 || !fds[i].revents) {
+                continue;
+            }
+            char data[4096];
+            ssize_t n = read(fds[i].fd, data, sizeof(data));
+            if (n > 0) {
+                string_append_len(buffers[i], data, n);
+            } else if (n == 0 || errno != EINTR) {
+                fds[i].fd = -1;  /* poll ignores it from now on */
+            }
+        }
+        if (fds[2].fd >= 0 && fds[2].revents) {
+            ssize_t n = write(fds[2].fd, input, input_len);
+            if (n > 0) {
+                input += n;
+                input_len -= n;
+            }
+            if (input_len == 0 || (n < 0 && errno != EINTR && errno != EAGAIN)) {
+                close(fds[2].fd);
+                fds[2].fd = -1;
+            }
+        }
     }
     
-    return string_free(buf, false);
+    if (in_fd >= 0) {
+        if (fds[2].fd >= 0) {
+            close(fds[2].fd);
+        }
+        signal(SIGPIPE, old_handler);
+    }
+    
+    result->stdout_data = string_free(buffers[0], false);
+    result->stderr_data = string_free(buffers[1], false);
 }
 
 /**
@@ -1581,8 +1628,7 @@ bool spawn_sync(const char *working_dir,
         close(stdout_pipe[1]);
         close(stderr_pipe[1]);
         
-        result->stdout_data = read_all_fd(stdout_pipe[0]);
-        result->stderr_data = read_all_fd(stderr_pipe[0]);
+        exchange_with_child(-1, NULL, 0, stdout_pipe[0], stderr_pipe[0], result);
         
         close(stdout_pipe[0]);
         close(stderr_pipe[0]);
@@ -1783,39 +1829,21 @@ bool spawn_sync_with_input(const char *working_dir,
     /* Parent process */
     close(stdin_pipe[0]);  /* Close read end of stdin pipe */
     
-    /* Write stdin data to child */
     if (stdin_len == 0) {
         stdin_len = strlen(stdin_data);
     }
-    ssize_t written = write(stdin_pipe[1], stdin_data, stdin_len);
-    (void)written;  /* Ignore partial writes for simplicity */
-    close(stdin_pipe[1]);  /* Signal EOF to child */
     
     if (result) {
         close(stdout_pipe[1]);
         close(stderr_pipe[1]);
-        
-        /* Read stdout and stderr */
-        string_t *stdout_buf = string_new(NULL);
-        string_t *stderr_buf = string_new(NULL);
-        char buf[4096];
-        ssize_t n;
-        
-        /* Simple sequential read - for complex cases would need select() */
-        while ((n = read(stdout_pipe[0], buf, sizeof(buf) - 1)) > 0) {
-            buf[n] = '\0';
-            string_append(stdout_buf, buf);
-        }
-        while ((n = read(stderr_pipe[0], buf, sizeof(buf) - 1)) > 0) {
-            buf[n] = '\0';
-            string_append(stderr_buf, buf);
-        }
-        
+        exchange_with_child(stdin_pipe[1], stdin_data, stdin_len,
+                            stdout_pipe[0], stderr_pipe[0], result);
         close(stdout_pipe[0]);
         close(stderr_pipe[0]);
-        
-        result->stdout_data = string_free(stdout_buf, false);
-        result->stderr_data = string_free(stderr_buf, false);
+    } else {
+        ssize_t written = write(stdin_pipe[1], stdin_data, stdin_len);
+        (void)written;  /* Ignore partial writes for simplicity */
+        close(stdin_pipe[1]);  /* Signal EOF to child */
     }
     
     /* Wait for child */

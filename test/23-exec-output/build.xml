@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<project name="exec-output-test" default="all">
+    <target name="all"/>
+
+    <!-- far more on stderr than a pipe holds, then some on stdout -->
+    <target name="noisy">
+        <exec executable="sh" outputproperty="ignored" failonerror="true">
+            <arg value="-c"/>
+            <arg value="seq 1 100000 >&amp;2; echo done"/>
+        </exec>
+        <javac srcdir="." destdir="." includes="none"/>
+        <exec executable="sh">
+            <arg value="-c"/>
+            <arg value="seq 1 100000 >&amp;2; echo finished"/>
+        </exec>
+    </target>
+</project>
