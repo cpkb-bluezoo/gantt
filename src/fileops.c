@@ -40,6 +40,7 @@
 #include <utime.h>
 #include <time.h>
 #include <limits.h>
+#include <stdbool.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -1133,6 +1134,24 @@ static int concat_file(const char *path, int out_fd)
     return 0;
 }
 
+/* write() which keeps going after a short write; false on error */
+static bool write_all(int fd, const void *data, size_t length)
+{
+    const char *p = data;
+    while (length > 0) {
+        ssize_t n = write(fd, p, length);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        p += n;
+        length -= (size_t)n;
+    }
+    return true;
+}
+
 static int convert_eol(const char *destfile, const char *mode)
 {
     int fd;
@@ -1140,6 +1159,7 @@ static int convert_eol(const char *destfile, const char *mode)
     char *content, *p, *out;
     ssize_t len, out_len;
     int i;
+    bool write_failed = false;
     
     if (stat(destfile, &st) != 0) {
         return -1;
@@ -1196,30 +1216,36 @@ static int convert_eol(const char *destfile, const char *mode)
     
     if (strcmp(mode, "lf") == 0) {
         /* Already in LF format */
-        write(fd, out, out_len);
+        if (!write_all(fd, out, out_len))
+            write_failed = true;
     } else if (strcmp(mode, "crlf") == 0) {
         /* Convert LF to CRLF */
         for (p = out; *p; p++) {
             if (*p == '\n') {
-                write(fd, "\r\n", 2);
+                if (!write_all(fd, "\r\n", 2))
+            write_failed = true;
             } else {
-                write(fd, p, 1);
+                if (!write_all(fd, p, 1))
+            write_failed = true;
             }
         }
     } else if (strcmp(mode, "cr") == 0) {
         /* Convert LF to CR */
         for (p = out; *p; p++) {
             if (*p == '\n') {
-                write(fd, "\r", 1);
+                if (!write_all(fd, "\r", 1))
+            write_failed = true;
             } else {
-                write(fd, p, 1);
+                if (!write_all(fd, p, 1))
+            write_failed = true;
             }
         }
     }
     
-    close(fd);
+    if (close(fd) != 0)
+        write_failed = true;
     free(out);
-    return 0;
+    return write_failed ? -1 : 0;
 }
 
 static int concat_main(void)
@@ -1230,6 +1256,7 @@ static int concat_main(void)
     const char *header = getenv("header");
     const char *footer = getenv("footer");
     int out_fd;
+    bool write_failed = false;
     int append;
     int errors = 0;
     
@@ -1256,8 +1283,10 @@ static int concat_main(void)
     
     /* Write header */
     if (header && *header) {
-        write(out_fd, header, strlen(header));
-        write(out_fd, "\n", 1);
+        if (!write_all(out_fd, header, strlen(header)))
+            write_failed = true;
+        if (!write_all(out_fd, "\n", 1))
+            write_failed = true;
     }
     
     /* Single file mode */
@@ -1289,8 +1318,10 @@ static int concat_main(void)
     
     /* Write footer */
     if (footer && *footer) {
-        write(out_fd, footer, strlen(footer));
-        write(out_fd, "\n", 1);
+        if (!write_all(out_fd, footer, strlen(footer)))
+            write_failed = true;
+        if (!write_all(out_fd, "\n", 1))
+            write_failed = true;
     }
     
     /* Close output */
@@ -1299,10 +1330,15 @@ static int concat_main(void)
         
         /* EOL conversion */
         if (eol_mode && *eol_mode) {
-            convert_eol(destfile, eol_mode);
+            if (convert_eol(destfile, eol_mode) != 0)
+                write_failed = true;
         }
     }
     
+    if (write_failed) {
+        fprintf(stderr, "concat: write error: %s\n", strerror(errno));
+        errors++;
+    }
     return errors > 0 ? 1 : 0;
 }
 

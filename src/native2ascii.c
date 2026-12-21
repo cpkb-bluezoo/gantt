@@ -70,7 +70,9 @@ static bool convert_file(const char *src_path, const char *dest_path)
         /* Create directory recursively */
         char cmd[PATH_MAX + 32];
         snprintf(cmd, sizeof(cmd), "mkdir -p '%s'", dest_dir);
-        system(cmd);
+        if (system(cmd) != 0) {
+            fprintf(stderr, "native2ascii: cannot create directory '%s'\n", dest_dir);
+        }
     }
     free(dest_dir);
     

@@ -401,7 +401,7 @@ bool add_files(const char *dirname, slist_t *acc, fileset_t *fileset,
     slist_t *sel_ptr;
     selector_t *selector;
     bool file_match;
-    double start_time, match_start;
+    double start_time = 0, match_start = 0;
     
     /* Check if profiling is enabled */
     if (profile_enabled < 0) {
