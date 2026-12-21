@@ -1,5 +1,30 @@
 GNU gantt NEWS -- history of user-visible changes.
 
+* Noteworthy changes in release 2.1.0 (2026-12-21)
+
+** Building larger projects
+
+  gantt now builds gumdrop, a large project with an Ant buildfile, with
+  results matching Ant's.
+
+** New features
+
+  <import> (with Ant's target overriding) and <macrodef> with <attribute>
+  and <sequential>.  Tasks outside any target run as the buildfile is read.
+  New tasks: <checksum>, <fixcrlf>.  <available> works inside <condition>,
+  <javac> takes module paths, and <chmod> takes symbolic modes (ugo+rx).
+  Top-level elements gantt cannot handle are now reported, not skipped.
+
+** Bug fixes
+
+  Filesets: patterns with ** may match no directory, an empty list of
+  includes matches everything, includes and excludes attributes take lists,
+  and Ant's default excludes apply.  <copy> and <move> keep the layout
+  relative to the fileset.  <jar> and <zip> select and name files as Ant
+  does.  A command writing much to stderr no longer hangs the build.
+  <javac>, <xmlproperty> and <property environment="env"> are corrected;
+  see CHANGELOG.md for the full list.
+
 * Noteworthy changes in release 2.0.0 (2026-09-25)
 
 ** Versioning

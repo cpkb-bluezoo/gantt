@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-21
+
 ### Added
 - `<import>`, including nested and optional imports and Ant's target
   overriding (`project.target` reaches the overridden target)
@@ -44,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Top-level `<property environment="env">` defines `env.NAME`, not `envNAME`
 
 ### Changed
+- `<concat>` reports a failed write instead of leaving a truncated file
 - Unsupported top-level elements are now reported instead of silently skipped
 
 ## [2.0.0] - 2026-09-25
@@ -115,7 +118,8 @@ This is the first release to use strict [Semantic Versioning](https://semver.org
 - File operations via shell scripts
 - Target dependency resolution
 
-[Unreleased]: https://github.com/cpkb-bluezoo/gantt/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/cpkb-bluezoo/gantt/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/cpkb-bluezoo/gantt/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/cpkb-bluezoo/gantt/compare/v1.0...v2.0.0
 [1.0]: https://github.com/cpkb-bluezoo/gantt/releases/tag/v1.0
 

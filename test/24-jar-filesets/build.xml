@@ -3,6 +3,9 @@
     <property name="version" value="1.2"/>
     <target name="all">
         <mkdir dir="build"/>
+        <!-- made here: a tarball cannot carry such files -->
+        <touch file="three/pkg/.DS_Store"/>
+        <touch file="three/pkg/backup~"/>
         <!-- entries are relative to each fileset; the same name twice is
              not an error -->
         <jar destfile="build/sets.jar">
