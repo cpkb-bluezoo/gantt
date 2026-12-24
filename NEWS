@@ -1,5 +1,12 @@
 GNU gantt NEWS -- history of user-visible changes.
 
+* Noteworthy changes in release 2.1.1 (2026-12-24)
+
+** Bug fixes
+
+  gantt builds without compiler warnings with Expat 2.8 and newer C
+  libraries.
+
 * Noteworthy changes in release 2.1.0 (2026-12-21)
 
 ** Building larger projects

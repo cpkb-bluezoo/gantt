@@ -2269,7 +2269,7 @@ bool xmlproperty_invoke(task_t *task, project_t *project)
         char msg[256];
         snprintf(msg, sizeof(msg), "XML parse error: %s at line %lu",
                  XML_ErrorString(XML_GetErrorCode(parser)),
-                 XML_GetCurrentLineNumber(parser));
+                 xml_line_number(parser));
         task_log(task, LOG_ERROR, msg);
         XML_ParserFree(parser);
         free(ctx.path);

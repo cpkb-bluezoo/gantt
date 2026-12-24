@@ -438,7 +438,7 @@ xml_doc_t *xml_parse_file(const char *filename)
     /* Parse */
     if (XML_Parse(parser, contents, length, XML_TRUE) == XML_STATUS_ERROR) {
         fprintf(stderr, "XML parse error at line %lu: %s\n",
-                XML_GetCurrentLineNumber(parser),
+                xml_line_number(parser),
                 XML_ErrorString(XML_GetErrorCode(parser)));
         XML_ParserFree(parser);
         free(contents);
@@ -577,7 +577,7 @@ bool xml_sax_parse_file(const char *filename,
     bool success = true;
     if (XML_Parse(parser, contents, length, XML_TRUE) == XML_STATUS_ERROR) {
         fprintf(stderr, "XML parse error at line %lu: %s\n",
-                XML_GetCurrentLineNumber(parser),
+                xml_line_number(parser),
                 XML_ErrorString(XML_GetErrorCode(parser)));
         success = false;
     }

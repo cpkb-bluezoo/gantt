@@ -71,7 +71,7 @@ typedef struct walk_ctx {
  */
 static char *conf_mapping_matching_confs(const char *conf_mapping, slist_t *requested_confs)
 {
-    char *arrow = NULL;
+    const char *arrow = NULL;
     char *lhs = NULL;
     char **tokens = NULL;
     bool wildcard = !conf_mapping;

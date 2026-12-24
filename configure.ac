@@ -4,7 +4,7 @@ dnl
 dnl This file is part of gantt; see COPYING for the licence terms.
 
 AC_PREREQ([2.69])
-AC_INIT([gantt], [2.1.0], [dog@gnu.org], [gantt],
+AC_INIT([gantt], [2.1.1], [dog@gnu.org], [gantt],
         [https://github.com/cpkb-bluezoo/gantt])
 AC_CONFIG_SRCDIR([src/gantt.c])
 AC_CONFIG_AUX_DIR([build-aux])
@@ -42,6 +42,8 @@ AC_CHECK_HEADER([expat.h], [],
   [AC_MSG_ERROR([expat.h not found; install the Expat development files or set CPPFLAGS])])
 AC_CHECK_LIB([expat], [XML_ParserCreate], [],
   [AC_MSG_ERROR([libexpat not found; install Expat or set LDFLAGS])])
+# Expat 2.8 deprecates XML_GetCurrentLineNumber in favour of this
+AC_CHECK_FUNCS([XML_GetCurrentLineNumber64])
 
 AC_CONFIG_FILES([Makefile])
 AC_OUTPUT

@@ -946,7 +946,7 @@ static void XMLCALL start_element(void *user_data, const char *name, const char 
             /* Not supported (taskdef etc.): say so */
             fprintf(stderr, "Warning: %s:%lu: ignoring unsupported top-level element <%s>\n",
                     ctx->filename,
-                    (unsigned long)XML_GetCurrentLineNumber(ctx->parser), name);
+                    xml_line_number(ctx->parser), name);
             push_state(ctx, PARSE_SKIP, NULL);
             ctx->skip_depth = 1;
         }
@@ -1413,7 +1413,7 @@ static bool parse_file(parse_context_t *ctx, const char *contents, size_t length
         ctx->error = true;
         snprintf(ctx->error_msg, sizeof(ctx->error_msg), "%s:%lu: %s",
                  ctx->filename,
-                 (unsigned long)XML_GetCurrentLineNumber(parser),
+                 xml_line_number(parser),
                  XML_ErrorString(XML_GetErrorCode(parser)));
     }
     XML_ParserFree(parser);

@@ -26,6 +26,15 @@
 #include "util.h"
 #include <expat.h>
 
+/* The line a parser has reached */
+#ifdef HAVE_XML_GETCURRENTLINENUMBER64
+#define xml_line_number(parser) \
+    ((unsigned long)XML_GetCurrentLineNumber64(parser))
+#else
+#define xml_line_number(parser) \
+    ((unsigned long)XML_GetCurrentLineNumber(parser))
+#endif
+
 /*
  * Separator character passed to XML_ParserCreateNS. Namespace-qualified
  * element names arrive as "<uri><XML_NS_SEP><localname>"; unqualified

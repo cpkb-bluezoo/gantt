@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-24
+
+### Fixed
+- Compiler warnings with Expat 2.8 and newer C libraries
+
 ## [2.1.0] - 2026-12-21
 
 ### Added
@@ -118,7 +123,8 @@ This is the first release to use strict [Semantic Versioning](https://semver.org
 - File operations via shell scripts
 - Target dependency resolution
 
-[Unreleased]: https://github.com/cpkb-bluezoo/gantt/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/cpkb-bluezoo/gantt/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/cpkb-bluezoo/gantt/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/cpkb-bluezoo/gantt/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/cpkb-bluezoo/gantt/compare/v1.0...v2.0.0
 [1.0]: https://github.com/cpkb-bluezoo/gantt/releases/tag/v1.0
